@@ -120,15 +120,21 @@ jobs:
           done < <(grep -E '^uses-permission(-sdk-[0-9]+)?:' apk-permissions.txt | sed -E "s/^uses-permission[^:]*: name='([^']*)'.*/\1/")
           echo "OK: android.permission.INTERNET is absent from the built APK and only the reviewed permission set is declared."
           echo "Checking bundled ML Kit OCR model and native pipeline:"
-          unzip -l "$APK" | tee apk-contents.txt | grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models' || true
+          unzip -l "$APK" > apk-contents.txt
+          grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models' apk-contents.txt || true
           grep -q 'libmlkit_google_ocr_pipeline.so' apk-contents.txt
           grep -q 'mlkit-google-ocr-models' apk-contents.txt
           echo "OK: bundled OCR native library and model assets are packaged in the APK."
-          echo "Checking bundled Vosk model in APK:"
-          unzip -l "$APK" | tee apk-contents.txt | grep -E 'model-en-us/(uuid|graph/Gr.fst|am/final.mdl)' || true
+          echo "Checking bundled Vosk model and native library in APK:"
+          grep -E 'model-en-us/(uuid|am/final\.mdl|conf/model\.conf|graph/Gr\.fst|graph/HCLr\.fst|ivector/final\.ie)|libvosk\.so' apk-contents.txt || true
           grep -q 'model-en-us/uuid' apk-contents.txt
+          grep -q 'model-en-us/am/final.mdl' apk-contents.txt
+          grep -q 'model-en-us/conf/model.conf' apk-contents.txt
           grep -q 'model-en-us/graph/Gr.fst' apk-contents.txt
-          echo "OK: bundled Vosk model is packaged in the APK."
+          grep -q 'model-en-us/graph/HCLr.fst' apk-contents.txt
+          grep -q 'model-en-us/ivector/final.ie' apk-contents.txt
+          grep -q 'libvosk.so' apk-contents.txt
+          echo "OK: bundled Vosk model and libvosk.so are packaged in the APK."
           echo "Saved APK permissions and contents listings:"
           cp apk-permissions.txt app/build/outputs/apk/debug/apk-permissions.txt
           cp apk-contents.txt app/build/outputs/apk/debug/apk-contents.txt

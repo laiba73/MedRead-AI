@@ -40,17 +40,26 @@ MedRead AI solves a deliberately narrow, safety-critical problem **entirely on t
 
 ## What the App Does
 
-- **Full-screen back camera preview** with a high-contrast black + bright yellow status banner.
-- **Three large buttons** at the bottom: **Scan**, **Repeat**, **Torch**, each with a complete TalkBack
-  `contentDescription`.
+- **Full-screen back camera preview** showing only the camera and one large high-contrast status label:
+  **Listening**, **Scanning**, or **Speaking**.
 - **Two hands-free triggers**:
-  - Continuous offline voice-command listening starts when the app opens in the foreground.
-  - A tap **anywhere on the camera preview** starts a scan immediately.
+  - Continuous offline voice-command listening powered by a **bundled Vosk model** (`vosk-model-small-en-us`
+    in `app/src/main/assets/model-en-us`). It starts automatically in the foreground once both camera and
+    microphone permissions are granted and stops immediately when the app is minimised or closed.
+  - A **tap anywhere on the camera preview** works as a backup to start a scan, cancel a scan, or silence
+    speech.
+- **Launch greeting**: once permissions are granted, the app says `"MedRead is ready. Say Scan."`
 - **Strict state machine**: `IDLE -> SCANNING -> SPEAKING -> IDLE`.
-  - Only an explicit trigger (voice "Scan"/"Read", the Scan button, or a tap) starts a scan.
-  - The scanner is locked while scanning; a second trigger cannot start another scan.
-  - The result is spoken **once**, then the app returns to `IDLE`.
-  - Saying **"Stop"** or tapping during scanning/speaking interrupts the scan or speech immediately.
+  - Only an explicit trigger (voice `"scan"` / `"start scan"` / `"start scanning"` or a tap) starts a scan.
+  - Commands received while a scan is running (except `"stop"`) and duplicate results within 1.5 seconds
+    are ignored.
+  - While the app is speaking (including short prompts like the launch greeting), only `"stop"` is accepted
+    so the app cannot hear its own voice. No spoken message contains the word `"stop"`. All commands resume
+    shortly (600 ms) after speech ends, fails, or is cancelled.
+  - TalkBack coexistence: the live status label does not use `liveRegion` (so TalkBack does not talk over
+    MedRead's voice), TalkBack speech is interrupted before MedRead speaks, and `USAGE_ASSISTANCE_ACCESSIBILITY`
+    playback pauses voice command acceptance so TalkBack cannot trigger commands.
+  - Permission needs are announced aloud; Android's permission dialog may need TalkBack or help the first time.
 - **Multi-frame stability**: the app captures and analyses consecutive sharp frames and only accepts OCR
   when **2 consecutive sharp frames agree** on the expiry date. Blurry, dark, over-exposed or low-confidence
   frames are rejected and reset the streak.
@@ -59,12 +68,12 @@ MedRead AI solves a deliberately narrow, safety-critical problem **entirely on t
   - Expired: urgent vibration + `"Warning! This medicine is expired. Do not use it."`
   - Not expired: `"The printed expiry date has not passed. Please confirm with a pharmacist."`
   - Blurry / missing / conflicting expiry or name: `"I cannot read this safely. Turn the box or ask someone."`
-- **Offline voice setup guidance**: if an offline English TTS voice or offline speech recognizer is not
-  installed, the app shows a persistent, TalkBack-readable notice with step-by-step Android Settings
-  instructions and speaks them. Buttons and screen taps keep working regardless.
+- **Strictly offline text-to-speech**: only an installed English voice with
+  `Voice.isNetworkConnectionRequired == false` is selected. If none exists, the app never falls back to a
+  potentially online voice; instead it shows a TalkBack-readable notice and vibrates.
 - **Custom MedRead AI logo**: an original two-tone medicine capsule with black "reading lines", framed by
   four scan brackets, on a black badge with the app's yellow outline. It is used for the adaptive and legacy
-  launcher icons and appears in the app's permission screen and status banner. Source assets:
+  launcher icons and appears on the permission screen. Source assets:
   [`docs/logo.svg`](docs/logo.svg) and [`docs/logo.png`](docs/logo.png).
 
 ### What the App Never Does
@@ -92,8 +101,8 @@ build dependencies on the developer/CI machine; the installed app has no network
 | Frame quality gate | Pure Kotlin `FrameQualityAnalyzer` (Laplacian variance + luma bounds) | CPU-only, in memory |
 | OCR | **ML Kit Text Recognition v2 – Latin, bundled** `com.google.mlkit:text-recognition:16.0.0` | The AAR packages `assets/mlkit-google-ocr-models/...` and `libmlkit_google_ocr_pipeline.so`; no Play Services model download is used |
 | Parsing & safety logic | Pure Kotlin `MedicineParser`, `ScanAccumulator`, `ScanStateMachine`, `VoiceCommandParser`, `ResultMessages` | No Android dependency, fully unit-tested on the JVM |
-| Text-to-speech | Android native `TextToSpeech` with an explicitly selected **offline English voice** (`Voice.isNetworkConnectionRequired == false`) | On-device TTS engine voice |
-| Voice commands | Android native `SpeechRecognizer`; `createOnDeviceSpeechRecognizer()` on Android 12+ and `EXTRA_PREFER_OFFLINE` on Android 7–11 | On-device recognizer; the app has no INTERNET permission even on older versions |
+| Text-to-speech | Android native `TextToSpeech` strictly requiring an installed **offline English voice** (`Voice.isNetworkConnectionRequired == false`) | Never falls back to a network voice; shows a TalkBack-readable notice and vibrates when missing |
+| Voice commands | **Vosk** (`com.alphacephei:vosk-android:0.3.75@aar` + `jna:5.18.1@aar`) with bundled `vosk-model-small-en-us` in `app/src/main/assets/model-en-us` | Unpacked locally by `StorageService` on first launch; grammar restricted to the 7 commands plus `[unk]`; no Android `SpeechRecognizer`, no language-pack downloads |
 | Vibration | Android `Vibrator` / `VibratorManager` | Local hardware |
 | UI | Jetpack Compose + Material 3 | Local rendering |
 
@@ -132,13 +141,14 @@ build dependencies on the developer/CI machine; the installed app has no network
 
 - A monotonically increasing **scan session id** guards against stale OCR callbacks from a cancelled or
   timed-out scan.
-- TTS completion is guarded by a matching **utterance id** plus a 20-second safety timeout, so the state
-  machine can never stay locked in `SPEAKING` if an engine misbehaves.
-- Speech recognition restarts automatically after `ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT`. Missing
-  offline language packs, network-required recognizers, `ERROR_NETWORK`, `ERROR_SERVER`, etc. switch to the
-  setup-instructions state instead of looping. `ERROR_NO_MATCH` is not treated as a failure.
-- Microphone permission denial is non-fatal: the banner notice explains the loss and everything remains
-  usable by tap/buttons.
+- TTS completion is guarded by a matching **utterance id**, `onStop`/`onError` callbacks, and safety
+  timeouts (20 seconds completing, 10 seconds transient), so the app never stays locked in `SPEAKING`.
+- Vosk listening recreates the `Recognizer` from the already-loaded `Model` on each session (clearing
+  stale partial audio), ignores callbacks from stopped `SpeechService` instances, monitors
+  `AudioRecordingCallback` silencing (API 29+) and recovers automatically from microphone errors and audio
+  interruptions with bounded backoff (500 ms to 3 s).
+- Microphone permission loss (`SecurityException`) stops listening cleanly without looping, shows a
+  TalkBack-readable notice, and keeps tap-anywhere scanning working.
 
 ### Permissions
 
@@ -161,20 +171,19 @@ No permission in the app's manifest grants network access, and no networking lib
 
 ## Voice Commands
 
-Voice listening runs continuously while the app is in the foreground and microphone permission is granted.
-Matching is on the **whole utterance** (top hypothesis only) so an unrelated sentence containing a command
-word cannot trigger an action. Optional "please" / "hey medread" style prefixes are tolerated.
+Voice listening runs automatically in the foreground after **both** camera and microphone permissions are
+granted, and stops immediately when the app is minimised or closed. The Vosk grammar is restricted strictly
+to the seven phrases below plus `"[unk]"`:
 
-| Spoken command | Accepted examples | Action |
+| Spoken command | Accepted phrases | Action |
 |---|---|---|
-| Scan | "Scan", "Read", "Scan please", "Read the medicine", "Start scan", "Start scanning" | Same as tapping the preview or the Scan button. Ignored while scanning or speaking. |
-| Repeat | "Repeat", "Repeat please", "Say again", "Read again" | Replays the last result. Ignored while scanning. |
-| Torch on | "Torch on", "Turn on torch", "Turn the torch on", "Light on", "Flashlight on" | Turns the back camera torch on. |
-| Torch off | "Torch off", "Turn off torch", "Turn the torch off", "Light off", "Flashlight off" | Turns the back camera torch off. |
-| Stop | "Stop", "Stop please", "Cancel", "Stop scanning", "Be quiet" | Cancels a scan or silences speech immediately; always returns to `IDLE`. |
+| Scan | `"scan"`, `"start scan"`, `"start scanning"` | Same as tapping the preview. Ignored while scanning, speaking, or in cooldown. |
+| Repeat | `"repeat"` | Replays the last result. Ignored while scanning, speaking, or in cooldown. |
+| Torch on | `"torch on"` | Turns the back camera torch on. Ignored while scanning, speaking, or in cooldown. |
+| Torch off | `"torch off"` | Turns the back camera torch off. Ignored while scanning, speaking, or in cooldown. |
+| Stop | `"stop"` | Cancels an active scan or silences speech immediately; returns to `IDLE` (`Listening`). |
 
-Touch alternatives: tap anywhere on the camera preview to scan / cancel / silence; **Scan**, **Repeat** and
-**Torch** buttons at the bottom; **Retry voice** and **Open settings** buttons on the offline-voice notice.
+Backup control: tap anywhere on the camera preview to start a scan, cancel a scan, or silence speech.
 
 ---
 
@@ -211,8 +220,8 @@ grep -R "android.permission.INTERNET" app/build/intermediates/merged_manifest* |
 # 2) Built APK permissions
 "$ANDROID_HOME"/build-tools/34.0.0/aapt2 dump permissions app/build/outputs/apk/debug/app-debug.apk
 
-# 3) Bundled offline OCR is inside the APK
-unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models'
+# 3) Bundled offline OCR and Vosk model are inside the APK
+unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models|model-en-us/(uuid|am/final\.mdl|conf/model\.conf|graph/Gr\.fst|ivector/final\.ie)|libvosk\.so'
 
 # 4) Install on a connected device
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -223,7 +232,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) runs on every push to `main` and on
 pull requests:
 
-1. JDK 17 + Gradle setup, `./gradlew test` (unit tests; 78 tests across 6 classes, run for both debug and
+1. JDK 17 + Gradle setup, `./gradlew test` (JVM unit tests across 11 test classes, run for both debug and
    release unit-test tasks).
 2. `./gradlew assembleDebug`.
 3. Fails if `android.permission.INTERNET` or `android.permission.ACCESS_NETWORK_STATE` appears in
@@ -232,8 +241,10 @@ pull requests:
 4. Fails if app source contains network API usage, or if `aapt2 dump permissions` on the built APK lists
    `android.permission.INTERNET`, `android.permission.ACCESS_NETWORK_STATE`, or any permission outside
    the reviewed set.
-5. Verifies the bundled ML Kit OCR native library (`lib/*/libmlkit_google_ocr_pipeline.so`) and model
-   assets (`assets/mlkit-google-ocr-models/...`) are packaged inside the APK.
+5. Verifies both the bundled ML Kit OCR native library/model assets (`libmlkit_google_ocr_pipeline.so`,
+   `assets/mlkit-google-ocr-models/...`) and the bundled Vosk model + native library (`model-en-us/uuid`,
+   `am/final.mdl`, `conf/model.conf`, `graph/Gr.fst`, `graph/HCLr.fst`, `ivector/final.ie`, `libvosk.so`)
+   are packaged inside the APK.
 6. Uploads the APK as the `MedRead-AI-debug-apk` workflow artifact (plus unit test reports).
 7. Runs a separate **`emulator-smoke`** job that boots an Android 14 (API 34, `x86_64`) emulator, installs the
    built debug APK, and exercises three phases: cold first launch (permission screen), main screen with
@@ -242,7 +253,8 @@ pull requests:
    `FATAL EXCEPTION` in logcat or the crash buffer (and no ANR). Logcats, crash buffers, activity dumps and
    screenshots are uploaded as the `MedRead-AI-emulator-diagnostics` artifact even when the job fails.
 
-The expected debug APK is about 50 MB because the offline OCR model and native pipeline are bundled inside it.
+The expected debug APK is larger than a typical app (around 100 MB+) because both the offline ML Kit OCR
+model and the offline Vosk English speech model (`vosk-model-small-en-us`) are bundled inside it.
 
 Download it from **Actions -> Build APK -> latest run -> Artifacts**.
 
@@ -256,31 +268,33 @@ been exercised on physical hardware in this repository's history.
    `adb install -r app-debug.apk`).
 3. **Before first launch**, turn on **Airplane Mode** and turn **Wi-Fi off**. Keep it off for the whole
    test. (The app cannot use the network even if you leave it on, because it has no INTERNET permission.)
-4. Open **MedRead AI**. Confirm the permission screen explains Camera / Microphone / Offline using
-   TalkBack or large text.
+4. Open **MedRead AI**. Confirm the permission screen explains Camera / Microphone / Offline and announces
+   that Android's permission dialog may need TalkBack or help the first time.
 5. Tap **Continue** and grant **Camera** and **Microphone** (or deny Microphone to test the graceful
-   fallback: the notice should offer **Allow microphone** / **Open app settings** and the scan buttons and
-   screen taps must still work).
-6. If TalkBack prompts about offline speech: enable the device's offline English TTS voice under
-   **Settings -> System -> Languages & input -> Text to speech output** and offline English recognition
-   under **Settings -> System -> Languages & input -> Voice input / On-device recognition** (or Google ->
-   Settings -> Voice -> Offline speech recognition). Return to the app and tap **Retry voice**.
-7. With Airplane Mode on, say **"Scan"**. Expected: brief vibration, banner shows *Scanning* and TTS says
-   *"Scanning"*.
+   fallback: a TalkBack-readable notice explains microphone permission is needed, and tapping the screen
+   still works).
+6. Once both permissions are granted, wait a moment on first launch for the bundled Vosk model to unpack.
+   The app should say `"MedRead is ready. Say Scan."` and show the large status **Listening**.
+   (If the phone has no offline English TTS voice installed, the app refuses to use a network voice, shows a
+   TalkBack-readable notice, and vibrates distinctly.)
+7. With Airplane Mode on, say **"Scan"**, **"Start scan"**, or **"Start scanning"**. Expected: brief
+   vibration, status changes to **Scanning**, and TTS says *"Scanning"*.
 8. Point the camera steadily at a clearly printed medicine box with a visible `EXP` / `Expiry` / `Use Before`
    date. Hold still for about a second so two sharp frames can be captured.
-9. Expected spoken output:
+9. Expected spoken output (status shows **Speaking**, then returns to **Listening**):
    - readable + future date: *"Possible medicine name: [Name]. Expiry date: [Date]."* then
      *"The printed expiry date has not passed. Please confirm with a pharmacist."*
    - readable + past date: urgent vibration + *"Warning! This medicine is expired. Do not use it."*
    - blurry, missing, or contradictory dates: *"I cannot read this safely. Turn the box or ask someone."*
 10. Say **"Repeat"** – the last result is spoken again. Say **"Stop"** while it speaks – speech and any
-    vibration stop immediately and the banner shows *Stopped*.
-11. Tap anywhere on the camera preview – a scan starts immediately. Tap again while scanning – the scan is
+    vibration stop immediately and status returns to **Listening**.
+11. Confirm the app does **not** trigger commands from its own spoken output, and test with **TalkBack** on
+    to verify both voices do not talk over each other and TalkBack speech does not trigger commands.
+12. Tap anywhere on the camera preview – a scan starts immediately. Tap again while scanning – the scan is
     cancelled. Tap while a result is speaking – speech stops immediately.
-12. Say **"Torch on"** / **"Torch off"**, and test the **Torch** button. If the phone has no flash the app
-    says the torch is unavailable.
-13. Confirm in Android **Settings -> Apps -> MedRead AI -> Permissions** that only Camera and Microphone (and
+13. Say **"Torch on"** / **"Torch off"**. If the phone has no flash the app says the torch is unavailable.
+14. Minimise or close the app and confirm the Android microphone indicator turns off immediately.
+15. Confirm in Android **Settings -> Apps -> MedRead AI -> Permissions** that only Camera and Microphone (and
     no Internet-related entries) are requested, and that no photos appear in any gallery or app storage.
 
 ### Offline guarantee verification (automated)
@@ -295,8 +309,9 @@ The workflow asserts all of the following on every push:
   `android.permission.ACCESS_NETWORK_STATE`, and only lists permissions from the reviewed set
   (`CAMERA`, `RECORD_AUDIO`, `VIBRATE`, and
   `com.medread.ai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
-- `app-debug.apk` contains `lib/*/libmlkit_google_ocr_pipeline.so` and
-  `assets/mlkit-google-ocr-models/...` so OCR works without any runtime model download.
+- `app-debug.apk` contains `lib/*/libmlkit_google_ocr_pipeline.so`, `assets/mlkit-google-ocr-models/...`,
+  `lib/*/libvosk.so`, and `assets/model-en-us/...` so both OCR and voice recognition work without any
+  runtime download.
 - The app's source tree contains no HTTP client / network API usage (`INTERNET` is never requested).
 
 ---
@@ -305,16 +320,13 @@ The workflow asserts all of the following on every push:
 
 Be aware of these real-world constraints; the app is designed to fail **safe**, not to guess.
 
-- **No physical-phone validation has been performed in this repository's build environment.** The pure
-  Kotlin core is covered by 78 JVM unit tests, and the Android build + offline manifests are verified in
-  GitHub Actions. The `emulator-smoke` job runs the built APK on a headless Android 14 (`x86_64`) emulator
-  to catch startup and scan-path crashes (first launch, camera screen, preview tap), but an emulator cannot
-  validate real camera autofocus/exposure, OCR accuracy on printed medicine boxes, TTS audio, offline
-  `SpeechRecognizer` behaviour with a real voice pack, torch hardware, vibration feel or TalkBack speech.
-  Treat the first install on a physical phone as acceptance testing (see the checklist above).
-- **Bundled model size**: bundling the ML Kit Latin OCR model and native pipeline increases APK size
-  compared with unbundled, network-downloaded recognition. This is the deliberate cost of offline
-  operation.
+- **Real-phone voice verification is still required.** Vosk voice recognition, real microphone acoustics,
+  echo rejection during TTS, audio-interruption recovery, offline TTS voice availability, camera
+  autofocus/exposure, OCR accuracy on printed medicine boxes, torch hardware, vibration feel, and TalkBack
+  interaction cannot be fully verified by JVM unit tests or a headless emulator (`-noaudio`).
+- **Bundled model size**: bundling both the ML Kit Latin OCR model and `vosk-model-small-en-us` increases
+  APK size compared with unbundled, network-downloaded recognition. This is the deliberate cost of fully
+  offline operation.
 - **English only**: OCR is the Latin script model, and speech output / commands target English (`en-US`).
 - **Printed text only**: the parser works on OCR text lines from visible packaging. Very small, curved,
   embossed, faded, dot-matrix or reflective dates may not be readable; the app reports that it cannot read
@@ -324,13 +336,12 @@ Be aware of these real-world constraints; the app is designed to fail **safe**, 
 - **Month-only dates** are treated as valid through the last day of that month.
 - **Medicine name heuristic**: the name is chosen by layout/pattern heuristics from OCR lines. It is spoken
   as *"Possible medicine name"* precisely because it can be wrong on unusually formatted packages.
-- **Offline voice availability depends on the phone**: Android does not allow an app to install a TTS voice
-  or offline speech-recognition language pack silently. On devices without an offline English voice or
-  on-device recognizer, voice commands/TTS cannot work until the user installs one in Settings; the app
-  shows and speaks setup instructions and remains usable by touch.
-- **Old Android versions (7–11)**: `SpeechRecognizer` only receives `EXTRA_PREFER_OFFLINE`; a recognizer
-  that ignores it cannot reach the network anyway because the app lacks `INTERNET` permission, so it may
-  simply be unavailable. Those devices show the setup notice.
+- **Offline TTS voice availability depends on the phone**: Android does not allow an app to install a TTS
+  voice silently. Speech recognition is fully bundled via Vosk, but if the device has no offline English
+  TTS voice installed, MedRead refuses to use a network voice, shows a TalkBack-readable notice, and
+  vibrates instead.
+- **First-time permission dialog**: Android's system permission prompt may need TalkBack or sighted help
+  the first time.
 - **Not a medical device**: readings are informational only. Always confirm with a pharmacist or clinician.
 - **Release signing**: only a debug APK is produced. A production release would need its own signing key
   kept outside the repository.
@@ -353,11 +364,14 @@ Versions are pinned in [`gradle/libs.versions.toml`](gradle/libs.versions.toml).
 | `androidx.camera:camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view` | 1.3.4 | Apache-2.0 | Camera preview, torch, YUV frame analysis |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | Apache-2.0 | Scan timeout, TTS timeout, speech restart scheduling |
 | `com.google.mlkit:text-recognition` (bundled Latin) | 16.0.0 | Google ML Kit Terms of Service (proprietary SDK) | On-device OCR with bundled model + native pipeline |
+| `com.alphacephei:vosk-android` (`@aar`) | 0.3.75 | Apache-2.0 | Bundled offline speech recognition (`vosk-model-small-en-us`) |
+| `net.java.dev.jna:jna` (`@aar`) | 5.18.1 | Apache-2.0 / LGPL-2.1 | Native bindings required by Vosk |
 | `junit:junit` | 4.13.2 | Eclipse Public License 1.0 | Pure JVM unit tests |
 
 No networking library (OkHttp, Retrofit, Ktor, Volley, etc.) is included. No analytics, crash-reporting or
-advertising SDKs are included. Android's built-in `TextToSpeech`, `SpeechRecognizer`, `Vibrator`/
-`VibratorManager` and Compose APIs are used directly with no extra dependency.
+advertising SDKs are included. Android's built-in `TextToSpeech` (offline voices only), `Vibrator`/
+`VibratorManager`, `AudioManager` callbacks, and Compose APIs are used directly. Android `SpeechRecognizer`
+is not used.
 
 ---
 
@@ -382,24 +396,30 @@ advertising SDKs are included. Android's built-in `TextToSpeech`, `SpeechRecogni
     └── src/
         ├── main/
         │   ├── AndroidManifest.xml        # CAMERA, RECORD_AUDIO, VIBRATE only; INTERNET removed
+        │   ├── assets/model-en-us/        # Bundled vosk-model-small-en-us (uuid, am, conf, graph, ivector)
         │   ├── java/com/medread/ai/
         │   │   ├── MainActivity.kt
         │   │   ├── MedReadViewModel.kt    # state machine owner, OCR pipeline, scan session lifecycle
-        │   │   ├── SpeechController.kt    # offline TTS voice selection, completing/transient speech
-        │   │   ├── VoiceCommandController.kt # offline SpeechRecognizer loop
-        │   │   ├── ui/MedReadApp.kt       # permission gate, banner, notice cards, Scan/Repeat/Torch buttons
+        │   │   ├── SpeechController.kt    # strictly offline TTS voice selection + TalkBack/audio focus
+        │   │   ├── VosKVoiceController.kt # bundled Vosk offline recognition loop + interruption recovery
+        │   │   ├── ui/MedReadApp.kt       # permission gate, camera + large Listening/Scanning/Speaking status
         │   │   ├── ui/CameraPreview.kt    # CameraX Preview + ImageAnalysis, TorchController bridge
         │   │   ├── ui/Theme.kt            # black / yellow / white high-contrast Material 3 theme
         │   │   └── core/                  # pure Kotlin, Android-free, unit-tested
         │   │       ├── MedicineParser.kt
         │   │       ├── ScanAccumulator.kt
         │   │       ├── ScanStateMachine.kt
+        │   │       ├── ListeningState.kt
         │   │       ├── VoiceCommandParser.kt
+        │   │       ├── VoiceCommandDeduper.kt
+        │   │       ├── VoiceCommandGate.kt
+        │   │       ├── VoskGrammar.kt
+        │   │       ├── VoskHypothesis.kt
         │   │       ├── ResultMessages.kt
         │   │       ├── FrameQuality.kt
         │   │       └── VoiceSetupMessages.kt
         │   └── res/                       # strings, theme, custom MedRead AI launcher/badge logo vectors
-        └── test/java/com/medread/ai/core/ # 78 JUnit tests
+        └── test/java/com/medread/ai/core/ # 11 JUnit test classes
 ```
 
 ---
@@ -413,8 +433,13 @@ The safety-critical logic lives in the pure Kotlin `core` package and is covered
 | `MedicineParserTest` | Expiry anchors, formats (`MM/YYYY`, `MM/YY`, `MMM YYYY`, `DD/MM/YYYY`), month-end validity, ignoring MFG/LOT/MRP, conflicts, missing expiry/name, medicine-name heuristics |
 | `ScanAccumulatorTest` | Two consecutive sharp frames required, blur/low-confidence rejection resets streak, agreement/conflict across frames, missing expiry/name after two frames, timeout decision |
 | `ScanStateMachineTest` | `IDLE -> SCANNING -> SPEAKING -> IDLE`, anti-spam, Stop from every state, tap semantics, Repeat rules |
-| `VoiceCommandParserTest` | Whole-utterance Scan/Read/Repeat/Torch on/Torch off/Stop matching, rejected partial sentences |
-| `ResultMessagesTest` | Exact spoken strings, expired vs not-expired wording, unsafe message, never saying "safe" |
+| `ListeningStateTrackerTest` | Foreground + both-permissions listen guard, transient/completing speech gating, cooldown resume, gate-before-deduper, TalkBack block/cooldown, `Listening`/`Scanning`/`Speaking` status |
+| `VoiceCommandParserTest` | Exact whole-utterance matching for the 7 accepted commands, normalization, rejecting partial sentences and spoken output |
+| `VoiceCommandDeduperTest` | Duplicate suppression inside 1.5 s window, reset, clock regression |
+| `VoiceCommandGateTest` | Idle/Scanning/Speaking/transient-speech/cooldown/TalkBack command gating |
+| `VoskGrammarTest` | Grammar JSON contains exactly the 7 commands plus `"[unk]"` and matches `VoiceCommandParser` |
+| `VoskHypothesisTest` | Extracting `"text"` from Vosk JSON hypotheses |
+| `ResultMessagesTest` | Exact spoken strings, expired vs not-expired wording, unsafe message, never saying "safe", and no spoken message contains `"stop"` |
 | `FrameQualityTest` | Blur/Laplacian variance, dark/bright frames, stride handling |
 
 Run them with:

@@ -30,4 +30,36 @@ class VoiceCommandGateTest {
         }
         assertTrue(gate.shouldAccept(VoiceCommand.STOP, ScanState.SPEAKING))
     }
+
+    @Test
+    fun whileTransientSpeechOrCooldownIsActiveOnlyStopIsAccepted() {
+        for (command in listOf(VoiceCommand.SCAN, VoiceCommand.REPEAT, VoiceCommand.TORCH_ON, VoiceCommand.TORCH_OFF)) {
+            assertFalse(
+                "$command must be ignored during transient speech",
+                gate.shouldAccept(command, ScanState.IDLE, speechActive = true, inSpeechCooldown = false),
+            )
+            assertFalse(
+                "$command must be ignored during speech cooldown",
+                gate.shouldAccept(command, ScanState.IDLE, speechActive = false, inSpeechCooldown = true),
+            )
+        }
+        assertTrue(gate.shouldAccept(VoiceCommand.STOP, ScanState.IDLE, speechActive = true, inSpeechCooldown = false))
+        assertTrue(gate.shouldAccept(VoiceCommand.STOP, ScanState.IDLE, speechActive = false, inSpeechCooldown = true))
+    }
+
+    @Test
+    fun whileTalkBackIsSpeakingAllCommandsAreIgnored() {
+        for (command in VoiceCommand.entries) {
+            assertFalse(
+                "$command must be ignored while TalkBack is speaking",
+                gate.shouldAccept(
+                    command,
+                    ScanState.IDLE,
+                    speechActive = false,
+                    inSpeechCooldown = false,
+                    talkBackSpeaking = true,
+                ),
+            )
+        }
+    }
 }

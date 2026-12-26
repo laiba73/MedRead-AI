@@ -67,12 +67,52 @@ class ResultMessagesTest {
 
     @Test
     fun auxiliaryWordingIsConservative() {
+        assertEquals("MedRead is ready. Say Scan.", ResultMessages.LAUNCH)
+        assertEquals("Listening", ResultMessages.LISTENING)
         assertEquals("Scanning", ResultMessages.SCANNING)
+        assertEquals("Speaking", ResultMessages.SPEAKING)
         assertEquals("No result to repeat yet. Say Scan or tap the screen.", ResultMessages.NO_RESULT_TO_REPEAT)
         assertEquals("Warning! This medicine is expired. Do not use it.", ResultMessages.EXPIRED_WARNING)
         assertEquals(
             "The printed expiry date has not passed. Please confirm with a pharmacist.",
             ResultMessages.NOT_EXPIRED_ADVICE,
         )
+    }
+
+    @Test
+    fun noSpokenMessageContainsTheWordStop() {
+        val stopWord = Regex("\\bstop\\b", RegexOption.IGNORE_CASE)
+        val expiredResult = ResultMessages.forMedicine(
+            name,
+            ExpiryDate(2026, 8, 31, monthOnly = true),
+            LocalDate.of(2026, 9, 1),
+        ).text
+        val futureResult = ResultMessages.forMedicine(
+            name,
+            ExpiryDate(2027, 1, 31, monthOnly = true),
+            LocalDate.of(2026, 12, 26),
+        ).text
+        val allMessages = listOf(
+            ResultMessages.SCANNING,
+            ResultMessages.UNSAFE,
+            ResultMessages.EXPIRED_WARNING,
+            ResultMessages.NOT_EXPIRED_ADVICE,
+            ResultMessages.NO_RESULT_TO_REPEAT,
+            ResultMessages.STOPPED,
+            ResultMessages.READY,
+            ResultMessages.LAUNCH,
+            ResultMessages.LISTENING,
+            ResultMessages.SPEAKING,
+            ResultMessages.MIC_PERMISSION_NEEDED,
+            ResultMessages.PERMISSIONS_NEEDED,
+            ResultMessages.TORCH_UNAVAILABLE,
+            ResultMessages.CAMERA_UNAVAILABLE,
+            VoiceSetupMessages.TTS_MISSING,
+            expiredResult,
+            futureResult,
+        )
+        for (message in allMessages) {
+            assertFalse("Spoken message must not contain 'stop': $message", stopWord.containsMatchIn(message))
+        }
     }
 }

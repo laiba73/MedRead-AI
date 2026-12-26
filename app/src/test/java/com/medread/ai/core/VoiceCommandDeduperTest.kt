@@ -35,4 +35,20 @@ class VoiceCommandDeduperTest {
         assertTrue(deduper.accept(VoiceCommand.REPEAT, nowMs = 1100L))
         assertTrue(deduper.accept(VoiceCommand.STOP, nowMs = 1200L))
     }
+
+    @Test
+    fun resetAllowsTheSameCommandImmediately() {
+        val deduper = VoiceCommandDeduper()
+        assertTrue(deduper.accept(VoiceCommand.SCAN, nowMs = 1000L))
+        assertFalse(deduper.accept(VoiceCommand.SCAN, nowMs = 1200L))
+        deduper.reset()
+        assertTrue(deduper.accept(VoiceCommand.SCAN, nowMs = 1200L))
+    }
+
+    @Test
+    fun clockRegressionDoesNotSwallowCommand() {
+        val deduper = VoiceCommandDeduper()
+        assertTrue(deduper.accept(VoiceCommand.SCAN, nowMs = 5000L))
+        assertTrue(deduper.accept(VoiceCommand.SCAN, nowMs = 1000L))
+    }
 }

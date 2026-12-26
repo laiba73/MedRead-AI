@@ -92,7 +92,7 @@ fun MedReadApp(viewModel: MedReadViewModel) {
         permissionRequested = true
         cameraGranted = hasPermission(context, Manifest.permission.CAMERA)
         micGranted = hasPermission(context, Manifest.permission.RECORD_AUDIO)
-        viewModel.onMicrophonePermissionChanged(micGranted)
+        viewModel.onPermissionsChanged(cameraGranted, micGranted)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -100,15 +100,15 @@ fun MedReadApp(viewModel: MedReadViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 cameraGranted = hasPermission(context, Manifest.permission.CAMERA)
                 micGranted = hasPermission(context, Manifest.permission.RECORD_AUDIO)
-                viewModel.onMicrophonePermissionChanged(micGranted)
+                viewModel.onPermissionsChanged(cameraGranted, micGranted)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(micGranted) {
-        viewModel.onMicrophonePermissionChanged(micGranted)
+    LaunchedEffect(cameraGranted, micGranted) {
+        viewModel.onPermissionsChanged(cameraGranted, micGranted)
     }
 
     val requestCameraAndMic: () -> Unit = {
@@ -116,7 +116,6 @@ fun MedReadApp(viewModel: MedReadViewModel) {
     }
 
     val openAppSettingsAction: () -> Unit = { openAppSettings(context) }
-    val openSystemSettingsAction: () -> Unit = { openSystemSettings(context) }
 
     MedReadTheme {
         if (!cameraGranted) {
@@ -125,13 +124,11 @@ fun MedReadApp(viewModel: MedReadViewModel) {
                 permissionRequested = permissionRequested,
                 onRequestPermissions = requestCameraAndMic,
                 onOpenAppSettings = openAppSettingsAction,
-                onOpenSystemSettings = openSystemSettingsAction,
             )
         } else {
             MainScreen(
                 viewModel = viewModel,
                 uiState = uiState,
-                onOpenAppSettings = openAppSettingsAction,
             )
         }
     }
@@ -143,7 +140,6 @@ private fun PermissionGate(
     permissionRequested: Boolean,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onOpenSystemSettings: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(HighContrastBlack)) {
         Column(
@@ -198,6 +194,19 @@ private fun PermissionGate(
                     "Torch off, and Stop. If you say no, tapping the screen still works.",
             )
             PermissionPoint("Offline", "No internet permission. Nothing is uploaded. No account is needed.")
+            Text(
+                text = "Android's permission dialog may need TalkBack or help the first time.",
+                color = HighContrastWhite,
+                fontSize = 18.sp,
+                lineHeight = 25.sp,
+            )
+            if (uiState.ttsSetupMissing) {
+                Spacer(Modifier.height(14.dp))
+                NoticeCard(
+                    text = VoiceSetupMessages.TTS_MISSING,
+                    assertive = true,
+                )
+            }
             Spacer(Modifier.height(18.dp))
 
             if (permissionRequested) {
@@ -273,26 +282,16 @@ private fun openAppSettings(context: Context) {
     }
 }
 
-private fun openSystemSettings(context: Context) {
-    val intent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-    try {
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        // Settings app unavailable.
-    }
-}
-
 @Composable
 private fun MainScreen(
     viewModel: MedReadViewModel,
     uiState: UiState,
-    onOpenAppSettings: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(HighContrastBlack)) {
         CameraPreview(viewModel = viewModel, modifier = Modifier.fillMaxSize())
 
-        // Transparent tap target above the preview. Any tap on the camera view starts a scan, cancels a
-        // scan, or silences speech immediately.
+        // Transparent tap target above the preview as a backup control. Avoid command words in the
+        // accessibility label so TalkBack speech cannot interfere with voice recognition.
         val previewInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
@@ -300,12 +299,12 @@ private fun MainScreen(
                 .clickable(
                     interactionSource = previewInteraction,
                     indication = null,
-                    onClickLabel = "Scan or stop",
+                    onClickLabel = "Start or cancel",
                     role = Role.Button,
                     onClick = viewModel::onPreviewTap,
                 )
                 .semantics {
-                    contentDescription = "Camera preview. Tap anywhere to scan. Tap again to stop scanning or speaking."
+                    contentDescription = "Camera preview. Tap anywhere to start or cancel."
                 },
         )
 
@@ -314,27 +313,30 @@ private fun MainScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            StatusBanner(text = uiState.statusText, tone = uiState.statusTone)
+            StatusBanner(
+                text = uiState.displayStatus.label,
+                tone = uiState.statusTone,
+            )
 
             if (uiState.microphoneDenied && !uiState.microphonePermissionGranted) {
-                Text(
+                NoticeCard(
                     text = ResultMessages.MIC_PERMISSION_NEEDED,
-                    color = HighContrastYellow,
-                    fontSize = 20.sp,
-                    lineHeight = 26.sp,
-                    modifier = Modifier.fillMaxWidth(),
+                    assertive = false,
                 )
             }
             if (uiState.ttsSetupMissing) {
-                Text(
+                NoticeCard(
                     text = VoiceSetupMessages.TTS_MISSING,
-                    color = HighContrastYellow,
-                    fontSize = 20.sp,
-                    lineHeight = 26.sp,
-                    modifier = Modifier.fillMaxWidth(),
+                    assertive = true,
+                )
+            }
+            if (uiState.cameraUnavailable) {
+                NoticeCard(
+                    text = ResultMessages.CAMERA_UNAVAILABLE,
+                    assertive = true,
                 )
             }
         }
@@ -346,36 +348,56 @@ private fun StatusBanner(text: String, tone: StatusTone) {
     val urgent = tone == StatusTone.URGENT
     val background = if (urgent) HighContrastYellow else HighContrastBlack
     val foreground = if (urgent) HighContrastBlack else HighContrastWhite
+    // Deliberately omit liveRegion so TalkBack does not talk over MedRead's own TTS when the status
+    // changes between Listening, Scanning, and Speaking. Users can still swipe to focus and hear it.
     Surface(
         color = background,
         contentColor = foreground,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         border = BorderStroke(4.dp, HighContrastYellow),
         modifier = Modifier
             .fillMaxWidth()
             .clearAndSetSemantics {
-                liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
                 contentDescription = "Status: $text"
             },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_medread_logo),
-                contentDescription = null,
-                modifier = Modifier.size(40.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = text,
-                color = foreground,
-                fontSize = if (urgent) 28.sp else 25.sp,
-                lineHeight = if (urgent) 34.sp else 31.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        Text(
+            text = text,
+            color = foreground,
+            fontSize = 44.sp,
+            lineHeight = 52.sp,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 22.dp),
+        )
+    }
+}
+
+@Composable
+private fun NoticeCard(text: String, assertive: Boolean) {
+    Surface(
+        color = HighContrastBlack,
+        contentColor = HighContrastYellow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(2.dp, HighContrastYellow),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clearAndSetSemantics {
+                liveRegion = if (assertive) LiveRegionMode.Assertive else LiveRegionMode.Polite
+                contentDescription = text
+            },
+    ) {
+        Text(
+            text = text,
+            color = HighContrastYellow,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
     }
 }
