@@ -72,6 +72,7 @@ import com.medread.ai.R
 import com.medread.ai.MedReadViewModel
 import com.medread.ai.StatusTone
 import com.medread.ai.UiState
+import com.medread.ai.core.ResultMessages
 import com.medread.ai.core.ScanState
 import com.medread.ai.core.VoiceSetupMessages
 
@@ -113,9 +114,7 @@ fun MedReadApp(viewModel: MedReadViewModel) {
     val requestCameraAndMic: () -> Unit = {
         permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
     }
-    val requestMicOnly: () -> Unit = {
-        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-    }
+
     val openAppSettingsAction: () -> Unit = { openAppSettings(context) }
     val openSystemSettingsAction: () -> Unit = { openSystemSettings(context) }
 
@@ -126,16 +125,13 @@ fun MedReadApp(viewModel: MedReadViewModel) {
                 permissionRequested = permissionRequested,
                 onRequestPermissions = requestCameraAndMic,
                 onOpenAppSettings = openAppSettingsAction,
-                onRetryVoice = viewModel::retryVoiceSetup,
                 onOpenSystemSettings = openSystemSettingsAction,
             )
         } else {
             MainScreen(
                 viewModel = viewModel,
                 uiState = uiState,
-                onRequestMicrophone = requestMicOnly,
                 onOpenAppSettings = openAppSettingsAction,
-                onOpenSystemSettings = openSystemSettingsAction,
             )
         }
     }
@@ -147,7 +143,6 @@ private fun PermissionGate(
     permissionRequested: Boolean,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onRetryVoice: () -> Unit,
     onOpenSystemSettings: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(HighContrastBlack)) {
@@ -199,8 +194,8 @@ private fun PermissionGate(
             PermissionPoint("Camera", "Reads the medicine box. Photos are never saved.")
             PermissionPoint(
                 "Microphone",
-                "For hands-free voice commands: Scan, Read, Repeat, Torch on, Torch off, and Stop. " +
-                    "If you say no, tapping the screen and the buttons still work.",
+                "For hands-free voice commands: Scan, Start scan, Start scanning, Repeat, Torch on, " +
+                    "Torch off, and Stop. If you say no, tapping the screen still works.",
             )
             PermissionPoint("Offline", "No internet permission. Nothing is uploaded. No account is needed.")
             Spacer(Modifier.height(18.dp))
@@ -249,14 +244,6 @@ private fun PermissionGate(
                     Text(text = "Open app settings", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
             }
-
-            if (uiState.ttsSetupMissing) {
-                val notice = VoiceSetupMessages.notice(ttsMissing = true, speechMissing = false, micDenied = false)
-                if (notice != null) {
-                    Spacer(Modifier.height(20.dp))
-                    VoiceNoticeCard(text = notice, onRetry = onRetryVoice, onOpenSettings = onOpenSystemSettings)
-                }
-            }
         }
     }
 }
@@ -294,19 +281,18 @@ private fun openSystemSettings(context: Context) {
         // Settings app unavailable.
     }
 }
+
 @Composable
 private fun MainScreen(
     viewModel: MedReadViewModel,
     uiState: UiState,
-    onRequestMicrophone: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onOpenSystemSettings: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(HighContrastBlack)) {
         CameraPreview(viewModel = viewModel, modifier = Modifier.fillMaxSize())
 
-        // Transparent tap target above the preview and below the controls. Any tap on the camera view starts
-        // a scan, cancels a scan, or silences speech immediately.
+        // Transparent tap target above the preview. Any tap on the camera view starts a scan, cancels a
+        // scan, or silences speech immediately.
         val previewInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
@@ -334,128 +320,27 @@ private fun MainScreen(
             StatusBanner(text = uiState.statusText, tone = uiState.statusTone)
 
             if (uiState.microphoneDenied && !uiState.microphonePermissionGranted) {
-                ActionNoticeCard(
-                    text = VoiceSetupMessages.MIC_DENIED,
-                    primaryLabel = "Allow microphone",
-                    onPrimary = onRequestMicrophone,
-                    secondaryLabel = "Open app settings",
-                    onSecondary = onOpenAppSettings,
+                Text(
+                    text = ResultMessages.MIC_PERMISSION_NEEDED,
+                    color = HighContrastYellow,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            val offlineNotice = VoiceSetupMessages.notice(
-                ttsMissing = uiState.ttsSetupMissing,
-                speechMissing = uiState.speechSetupMissing,
-                micDenied = false,
-            )
-            if (offlineNotice != null) {
-                VoiceNoticeCard(
-                    text = offlineNotice,
-                    onRetry = viewModel::retryVoiceSetup,
-                    onOpenSettings = onOpenSystemSettings,
+            if (uiState.ttsSetupMissing) {
+                Text(
+                    text = VoiceSetupMessages.TTS_MISSING,
+                    color = HighContrastYellow,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ControlButton(
-                label = "Scan",
-                description = "Scan medicine box now. Starts reading the medicine name and expiry date.",
-                enabled = uiState.scanState == ScanState.IDLE,
-                onClick = viewModel::onScanButton,
-                modifier = Modifier.weight(1f),
-            )
-            ControlButton(
-                label = "Repeat",
-                description = "Repeat the last result.",
-                enabled = uiState.scanState != ScanState.SCANNING,
-                onClick = viewModel::onRepeatButton,
-                modifier = Modifier.weight(1f),
-            )
-            ControlButton(
-                label = "Torch",
-                description = if (uiState.torchOn) "Torch is on. Turn torch off." else "Torch is off. Turn torch on.",
-                enabled = uiState.cameraReady,
-                onClick = viewModel::onTorchButton,
-                modifier = Modifier.weight(1f),
-            )
         }
     }
 }
 
-@Composable
-private fun VoiceNoticeCard(text: String, onRetry: () -> Unit, onOpenSettings: () -> Unit) {
-    ActionNoticeCard(
-        text = text,
-        primaryLabel = "Retry voice",
-        onPrimary = onRetry,
-        secondaryLabel = "Open settings",
-        onSecondary = onOpenSettings,
-    )
-}
-
-@Composable
-private fun ActionNoticeCard(
-    text: String,
-    primaryLabel: String,
-    onPrimary: () -> Unit,
-    secondaryLabel: String,
-    onSecondary: () -> Unit,
-) {
-    Surface(
-        color = MutedDark,
-        contentColor = HighContrastWhite,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(2.dp, HighContrastYellow),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(
-                text = text,
-                color = HighContrastWhite,
-                fontSize = 17.sp,
-                lineHeight = 23.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 170.dp)
-                    .verticalScroll(rememberScrollState()),
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onPrimary,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(2.dp, HighContrastYellow),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = HighContrastYellow),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                ) {
-                    Text(text = primaryLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onSecondary,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(2.dp, HighContrastYellow),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = HighContrastYellow),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                ) {
-                    Text(text = secondaryLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-            }
-        }
-    }
-}
 @Composable
 private fun StatusBanner(text: String, tone: StatusTone) {
     val urgent = tone == StatusTone.URGENT
@@ -492,40 +377,5 @@ private fun StatusBanner(text: String, tone: StatusTone) {
                 modifier = Modifier.weight(1f),
             )
         }
-    }
-}
-
-@Composable
-private fun ControlButton(
-    label: String,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier
-            .heightIn(min = 80.dp)
-            .semantics { contentDescription = description },
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = HighContrastYellow,
-            contentColor = HighContrastBlack,
-            disabledContainerColor = DisabledDark,
-            disabledContentColor = DisabledLight,
-        ),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = label,
-            fontSize = 21.sp,
-            lineHeight = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-            color = Color.Unspecified,
-        )
     }
 }

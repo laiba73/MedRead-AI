@@ -12,6 +12,9 @@ data class SpokenResult(
  * Central source of every spoken result. Keeping these strings in pure Kotlin lets unit tests lock down
  * the exact wording. The app never tells anyone that a medicine is "safe" or "good to take": a date that
  * has not passed is only reported as "not passed yet" and the user is told to confirm with a pharmacist.
+ *
+ * No spoken message contains the word "stop": while the app is speaking, only a "stop" voice command is
+ * accepted so the app never hears its own voice.
  */
 object ResultMessages {
     const val SCANNING = "Scanning"
@@ -19,10 +22,14 @@ object ResultMessages {
     const val EXPIRED_WARNING = "Warning! This medicine is expired. Do not use it."
     const val NOT_EXPIRED_ADVICE = "The printed expiry date has not passed. Please confirm with a pharmacist."
     const val NO_RESULT_TO_REPEAT = "No result to repeat yet. Say Scan or tap the screen."
-    const val STOPPED = "Stopped. Tap the screen or say Scan."
+    const val STOPPED = "Done. Tap the screen or say Scan."
     const val READY = "Ready. Tap the screen or say Scan."
-    const val SCANNING_STATUS = "Scanning. Hold the box steady in the frame."
-    const val HOLD_STEADY_STATUS = "Hold steady. Keep the box in focus and wait."
+    const val LAUNCH = "MedRead is ready. Say Scan."
+    const val LISTENING = "Listening"
+    const val SPEAKING = "Speaking"
+    const val MIC_PERMISSION_NEEDED =
+        "Microphone permission is needed for voice commands. Allow microphone access for MedRead AI in " +
+            "Android Settings."
     const val TORCH_UNAVAILABLE = "Torch is not available on this camera."
 
     fun unsafe(): SpokenResult = SpokenResult(UNSAFE, expired = false)

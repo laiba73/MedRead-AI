@@ -7,9 +7,10 @@ import org.junit.Test
 class VoiceCommandParserTest {
 
     @Test
-    fun requiredCoreCommandsAreMatched() {
+    fun requiredCommandsAreMatched() {
         assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("Scan"))
-        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("Read"))
+        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("Start Scan"))
+        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("Start Scanning"))
         assertEquals(VoiceCommand.REPEAT, VoiceCommandParser.parse("Repeat"))
         assertEquals(VoiceCommand.TORCH_ON, VoiceCommandParser.parse("Torch on"))
         assertEquals(VoiceCommand.TORCH_OFF, VoiceCommandParser.parse("Torch off"))
@@ -19,6 +20,7 @@ class VoiceCommandParserTest {
     @Test
     fun caseSpacingAndPunctuationAreNormalised() {
         assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("  sCaN!  "))
+        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("START   SCANNING."))
         assertEquals(VoiceCommand.REPEAT, VoiceCommandParser.parse("Repeat."))
         assertEquals(VoiceCommand.TORCH_ON, VoiceCommandParser.parse("TORCH   ON."))
         assertEquals(VoiceCommand.TORCH_OFF, VoiceCommandParser.parse("torch off!"))
@@ -26,22 +28,14 @@ class VoiceCommandParserTest {
     }
 
     @Test
-    fun politeAndNaturalVariantsAreAccepted() {
-        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("read the medicine box"))
-        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("Please scan the box"))
-        assertEquals(VoiceCommand.REPEAT, VoiceCommandParser.parse("say that again, please"))
-        assertEquals(VoiceCommand.TORCH_ON, VoiceCommandParser.parse("turn flashlight on"))
-        assertEquals(VoiceCommand.TORCH_OFF, VoiceCommandParser.parse("turn the torch off"))
-        assertEquals(VoiceCommand.STOP, VoiceCommandParser.parse("stop scanning"))
-    }
-
-    @Test
-    fun optionalWakeWordIsStripped() {
-        assertEquals(VoiceCommand.SCAN, VoiceCommandParser.parse("MedRead scan"))
-        assertEquals(VoiceCommand.REPEAT, VoiceCommandParser.parse("Hey MedRead, repeat"))
-        assertEquals(VoiceCommand.TORCH_ON, VoiceCommandParser.parse("Med Read turn on torch"))
-        assertEquals(VoiceCommand.STOP, VoiceCommandParser.parse("Hey Med Read, please stop"))
-        assertNull(VoiceCommandParser.parse("MedRead"))
+    fun onlyTheDocumentedCommandsAreAccepted() {
+        assertNull(VoiceCommandParser.parse("Read"))
+        assertNull(VoiceCommandParser.parse("read the medicine box"))
+        assertNull(VoiceCommandParser.parse("turn flashlight on"))
+        assertNull(VoiceCommandParser.parse("turn the torch off"))
+        assertNull(VoiceCommandParser.parse("stop scanning"))
+        assertNull(VoiceCommandParser.parse("quiet"))
+        assertNull(VoiceCommandParser.parse("cancel"))
     }
 
     @Test
@@ -54,13 +48,13 @@ class VoiceCommandParserTest {
     }
 
     @Test
-    fun appSpeechOutputNeverTriggersACommand() {
+    fun appSpokenOutputNeverTriggersACommand() {
         assertNull(VoiceCommandParser.parse("Scanning"))
         assertNull(VoiceCommandParser.parse("Possible medicine name: Crocin 650. Expiry date: August 2026."))
         assertNull(VoiceCommandParser.parse("Warning! This medicine is expired. Do not use it."))
         assertNull(VoiceCommandParser.parse("The printed expiry date has not passed. Please confirm with a pharmacist."))
         assertNull(VoiceCommandParser.parse("I cannot read this safely. Turn the box or ask someone."))
-        assertNull(VoiceCommandParser.parse("Stopped. Tap the screen or say Scan."))
+        assertNull(VoiceCommandParser.parse(ResultMessages.STOPPED))
     }
 
     @Test

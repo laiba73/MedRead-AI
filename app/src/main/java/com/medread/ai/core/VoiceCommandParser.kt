@@ -7,10 +7,9 @@ enum class VoiceCommand { SCAN, REPEAT, TORCH_ON, TORCH_OFF, STOP }
 /**
  * Pure whole-utterance voice-command matcher.
  *
- * Commands are matched ONLY when the complete (normalised) utterance is one of the accepted phrases, so
- * background conversation or MedRead AI's own speech ("Scanning...", "Possible medicine name...") never
- * triggers a command. Optional wake-like prefixes ("MedRead", "Med Read", "Hey MedRead") and "please" are
- * stripped before matching.
+ * The only accepted commands are the ones the app documents: "scan", "start scan", "start scanning",
+ * "repeat", "torch on", "torch off", and "stop". Anything else — including a sentence that merely
+ * contains a command word — is rejected. Case, spacing and punctuation are normalised first.
  */
 object VoiceCommandParser {
 
@@ -20,48 +19,34 @@ object VoiceCommandParser {
         }
         add(
             VoiceCommand.SCAN,
-            "scan", "read", "read it", "read medicine", "read the medicine", "read box", "read the box",
-            "scan medicine", "scan the medicine", "scan box", "scan the box", "read medicine box",
-            "read the medicine box", "scan medicine box", "scan the medicine box", "read label", "scan label",
+            "scan", "start scan", "start scanning",
         )
         add(
             VoiceCommand.REPEAT,
-            "repeat", "repeat that", "repeat it", "say again", "say that again", "read again", "repeat result",
+            "repeat",
         )
         add(
             VoiceCommand.TORCH_ON,
-            "torch on", "turn on torch", "turn torch on", "turn the torch on", "light on", "turn on light",
-            "turn the light on", "flashlight on", "turn on flashlight", "turn flashlight on",
-            "turn the flashlight on",
+            "torch on",
         )
         add(
             VoiceCommand.TORCH_OFF,
-            "torch off", "turn off torch", "turn torch off", "turn the torch off", "light off", "turn off light",
-            "turn the light off", "flashlight off", "turn off flashlight", "turn flashlight off",
-            "turn the flashlight off",
+            "torch off",
         )
         add(
             VoiceCommand.STOP,
-            "stop", "cancel", "stop reading", "stop scan", "stop scanning", "be quiet", "quiet",
+            "stop",
         )
     }
 
-    private val WAKE_PREFIXES = listOf("hey medread", "hey med read", "medread", "med read")
+    /** The exact command phrases accepted by the parser. */
+    val COMMAND_PHRASES: List<String> = PHRASES.keys.toList()
+
     private val PUNCTUATION = Regex("[^a-z0-9' ]")
     private val SPACES = Regex("\\s+")
 
     fun parse(rawText: String): VoiceCommand? {
-        var text = normalize(rawText)
-        if (text.isEmpty()) return null
-        for (prefix in WAKE_PREFIXES) {
-            if (text == prefix) return null
-            if (text.startsWith("$prefix ")) {
-                text = text.removePrefix("$prefix ").trim()
-                break
-            }
-        }
-        if (text.startsWith("please ")) text = text.removePrefix("please ").trim()
-        if (text.endsWith(" please")) text = text.removeSuffix(" please").trim()
+        val text = normalize(rawText)
         if (text.isEmpty()) return null
         return PHRASES[text]
     }

@@ -124,6 +124,11 @@ jobs:
           grep -q 'libmlkit_google_ocr_pipeline.so' apk-contents.txt
           grep -q 'mlkit-google-ocr-models' apk-contents.txt
           echo "OK: bundled OCR native library and model assets are packaged in the APK."
+          echo "Checking bundled Vosk model in APK:"
+          unzip -l "$APK" | tee apk-contents.txt | grep -E 'model-en-us/(uuid|graph/Gr.fst|am/final.mdl)' || true
+          grep -q 'model-en-us/uuid' apk-contents.txt
+          grep -q 'model-en-us/graph/Gr.fst' apk-contents.txt
+          echo "OK: bundled Vosk model is packaged in the APK."
           echo "Saved APK permissions and contents listings:"
           cp apk-permissions.txt app/build/outputs/apk/debug/apk-permissions.txt
           cp apk-contents.txt app/build/outputs/apk/debug/apk-contents.txt

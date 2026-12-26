@@ -29,7 +29,7 @@ import com.medread.ai.core.ScanStateMachine
 import com.medread.ai.core.SpokenResult
 import com.medread.ai.core.TapAction
 import com.medread.ai.core.VoiceCommand
-import com.medread.ai.core.VoiceSetupMessages
+import com.medread.ai.core.VoiceCommandGate
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Job
@@ -56,12 +56,11 @@ data class UiState(
     val microphonePermissionGranted: Boolean = false,
     val microphoneDenied: Boolean = false,
     val ttsSetupMissing: Boolean = false,
-    val speechSetupMissing: Boolean = false,
     val voiceListening: Boolean = false,
 )
 
 /**
- * Owns the scan state machine, OCR pipeline, speech output and offline voice-command loop.
+ * Owns the scan state machine, OCR pipeline, speech output and offline Vosk voice-command loop.
  *
  * Camera frames arrive on a CameraX analyzer thread; everything that changes UI state, TTS or the state
  * machine is marshalled to the main thread. A monotonically increasing scan session id makes sure late OCR
@@ -73,6 +72,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     private val accumulator = ScanAccumulator(parser)
     private val textRecognizer: TextRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val commandGate = VoiceCommandGate()
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -80,6 +80,10 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     private val speech = SpeechController(application, viewModelScope, object : SpeechController.Listener {
         override fun onOfflineTtsAvailabilityChanged(available: Boolean) {
             _uiState.update { it.copy(ttsSetupMissing = !available) }
+            if (!available) {
+                // Requirement: with no offline TTS voice, show a TalkBack-readable message and vibrate.
+                vibrate(longArrayOf(0L, 45L), null)
+            }
         }
 
         override fun onCompletingSpeechFinished(utteranceId: String) {
@@ -87,17 +91,13 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
     })
 
-    private val voice = VoiceCommandController(application, viewModelScope, object : VoiceCommandController.Listener {
+    private val voice = VosKVoiceController(application, viewModelScope, object : VosKVoiceController.Listener {
         override fun onVoiceCommand(command: VoiceCommand) {
             handleVoiceCommand(command)
         }
 
         override fun onListeningChanged(listening: Boolean) {
-            _uiState.update { it.copy(voiceListening = listening) }
-        }
-
-        override fun onSpeechSetupUnavailable() {
-            handleSpeechSetupUnavailable()
+            setVoiceListening(listening)
         }
 
         override fun onMicrophonePermissionLost() {
@@ -106,11 +106,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     microphonePermissionGranted = false,
                     microphoneDenied = true,
-                    speechSetupMissing = false,
                     voiceListening = false,
                 )
             }
-            pendingSpeechSetupAnnouncement = false
         }
     })
 
@@ -122,7 +120,6 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     private val ocrInFlight = AtomicBoolean(false)
     private var scanJob: Job? = null
 
-    private var pendingSpeechSetupAnnouncement = false
     private var lastResultMessage: String? = null
     private var lastResultTone: StatusTone = StatusTone.NORMAL
     private var torchController: TorchController? = null
@@ -139,6 +136,10 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         speech.start(announceSetupIfMissing = true)
+        // On launch, say: "MedRead is ready. Say Scan."
+        speech.speakTransient(ResultMessages.LAUNCH)
+        // Unpack the bundled Vosk model from assets on first launch.
+        voice.start(application)
     }
     // ------------------------------------------------------------------ lifecycle, permissions, camera bridge
 
@@ -146,8 +147,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         appInForeground = foreground
         voice.setForeground(foreground)
         if (foreground) {
-            speech.refreshOfflineVoice(announceIfMissing = false)
-            if (_uiState.value.microphonePermissionGranted) retrySpeechRecognition()
+            if (_uiState.value.microphonePermissionGranted) {
+                voice.setMicrophonePermission(true)
+            }
         } else {
             stopActiveWork()
         }
@@ -158,14 +160,15 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         lastKnownMicPermission = granted
         voice.setMicrophonePermission(granted)
         if (!granted) {
-            pendingSpeechSetupAnnouncement = false
             _uiState.update {
                 it.copy(
                     microphonePermissionGranted = false,
                     microphoneDenied = true,
-                    speechSetupMissing = false,
                     voiceListening = false,
                 )
+            }
+            if (appInForeground) {
+                speech.speakTransient(ResultMessages.MIC_PERMISSION_NEEDED)
             }
             return
         }
@@ -173,49 +176,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 microphonePermissionGranted = true,
                 microphoneDenied = false,
-                speechSetupMissing = false,
                 voiceListening = false,
             )
         }
-        if (appInForeground) retrySpeechRecognition()
-    }
-
-    /** Retry button for the offline-voice notice: re-checks TTS voices and restarts speech recognition. */
-    fun retryVoiceSetup() {
-        if (!speech.isReady) {
-            speech.retryInitialize()
-        } else {
-            speech.refreshOfflineVoice(announceIfMissing = true)
-        }
-        if (_uiState.value.microphonePermissionGranted && appInForeground) {
-            retrySpeechRecognition()
-        }
-    }
-
-    private fun retrySpeechRecognition() {
-        if (!appInForeground || !_uiState.value.microphonePermissionGranted) return
-        pendingSpeechSetupAnnouncement = false
-        _uiState.update { it.copy(speechSetupMissing = false, voiceListening = false) }
-        voice.setForeground(true)
-        voice.setMicrophonePermission(true)
-        voice.resetAndStart()
-    }
-
-    private fun handleSpeechSetupUnavailable() {
-        val wasMissing = _uiState.value.speechSetupMissing
-        _uiState.update { it.copy(speechSetupMissing = true, voiceListening = false) }
-        if (!wasMissing) {
-            pendingSpeechSetupAnnouncement = true
-            announceSpeechSetupInstructionsIfIdle()
-        }
-    }
-
-    private fun announceSpeechSetupInstructionsIfIdle() {
-        if (!pendingSpeechSetupAnnouncement) return
-        if (stateMachine.state != ScanState.IDLE) return
-        if (!appInForeground) return
-        pendingSpeechSetupAnnouncement = false
-        speech.speakTransient(VoiceSetupMessages.SPEECH_MISSING)
     }
 
     fun onCameraBound(controller: TorchController) {
@@ -299,12 +262,27 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun handleVoiceCommand(command: VoiceCommand) {
+        // While a scan is running (SCANNING) or the app is speaking (SPEAKING), only "stop" is accepted
+        // so commands cannot interfere with an active scan or speech.
+        if (!commandGate.shouldAccept(command, stateMachine.state)) return
         when (command) {
             VoiceCommand.SCAN -> onScanButton()
             VoiceCommand.REPEAT -> onRepeatButton()
             VoiceCommand.TORCH_ON -> requestTorch(true)
             VoiceCommand.TORCH_OFF -> requestTorch(false)
             VoiceCommand.STOP -> stopByUser()
+        }
+    }
+
+    /** Voice listening state; while idle and listening, the status shows "Listening". */
+    private fun setVoiceListening(listening: Boolean) {
+        _uiState.update {
+            val updated = it.copy(voiceListening = listening)
+            if (listening && it.scanState == ScanState.IDLE) {
+                updated.copy(statusText = ResultMessages.LISTENING)
+            } else {
+                updated
+            }
         }
     }
 
@@ -330,7 +308,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 scanState = stateMachine.state,
-                statusText = ResultMessages.SCANNING_STATUS,
+                statusText = ResultMessages.SCANNING,
                 statusTone = StatusTone.NORMAL,
             )
         }
@@ -358,7 +336,11 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         lastResultMessage = spoken.text
         lastResultTone = tone
         _uiState.update {
-            it.copy(scanState = stateMachine.state, statusText = spoken.text, statusTone = tone)
+            it.copy(
+                scanState = stateMachine.state,
+                statusText = ResultMessages.SPEAKING,
+                statusTone = tone,
+            )
         }
         if (spoken.expired) vibrateUrgent()
         speech.speakCompleting(spoken.text)
@@ -380,7 +362,6 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         stateMachine.stop()
         cancelScanSession()
         speech.interrupt()
-        pendingSpeechSetupAnnouncement = false
         _uiState.update {
             it.copy(
                 scanState = stateMachine.state,
@@ -413,7 +394,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
         if (!stateMachine.requestRepeatSpeech()) return
         val tone = lastResultTone
-        _uiState.update { it.copy(scanState = stateMachine.state, statusText = message, statusTone = tone) }
+        _uiState.update {
+            it.copy(scanState = stateMachine.state, statusText = ResultMessages.SPEAKING, statusTone = tone)
+        }
         if (tone == StatusTone.URGENT) vibrateUrgent()
         speech.speakCompleting(message)
     }
@@ -545,7 +528,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (rejected && stateMachine.state == ScanState.SCANNING) {
-                _uiState.update { it.copy(statusText = ResultMessages.HOLD_STEADY_STATUS) }
+                _uiState.update {
+                    it.copy(statusText = ResultMessages.SCANNING, statusTone = StatusTone.NORMAL)
+                }
             }
         }
     }
@@ -567,7 +552,9 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
             ScanDecision.Pending -> Unit
             ScanDecision.RejectedLowConfidence -> {
                 if (isActiveSession(session) && stateMachine.state == ScanState.SCANNING) {
-                    _uiState.update { it.copy(statusText = ResultMessages.HOLD_STEADY_STATUS) }
+                    _uiState.update {
+                        it.copy(statusText = ResultMessages.SCANNING, statusTone = StatusTone.NORMAL)
+                    }
                 }
             }
             is ScanDecision.Accepted -> {
@@ -604,7 +591,6 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     private fun onSpeechFinished() {
         if (stateMachine.onSpeechFinished()) {
             _uiState.update { it.copy(scanState = stateMachine.state) }
-            announceSpeechSetupInstructionsIfIdle()
         }
     }
 

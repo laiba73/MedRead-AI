@@ -29,9 +29,7 @@
         android:required="false" />
 
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
+        <!-- TextToSpeech is still used for offline output; the Android SpeechRecognizer is no longer used. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
