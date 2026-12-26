@@ -1,6 +1,11 @@
 package com.medread.ai
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -8,21 +13,24 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
-import com.medread.ai.core.VoiceSetupMessages
-import java.util.Locale
+import android.view.accessibility.AccessibilityManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Wraps Android's native [TextToSpeech] engine for offline English speech.
+ * Wraps Android's native [TextToSpeech] engine strictly for offline English speech.
  *
- *  - Chooses an installed English voice that does not require a network connection when one exists.
- *  - Reports whether an offline English voice is available so the UI can show setup instructions.
- *  - Speaks exactly one completing utterance at a time (results, repeats) and reports when it finishes,
- *    fails, or a safety timeout elapses.
- *  - Speaks short transient prompts ("Scanning", setup instructions) that never lock the state machine.
+ *  - Selects ONLY an installed English voice with [Voice.isNetworkConnectionRequired] == false.
+ *  - Never falls back to a default/potentially online voice via `setLanguage`. If no offline English
+ *    voice exists, refuses to call `tts.speak` and reports availability as false so the UI shows a
+ *    TalkBack-readable message and vibrates.
+ *  - Tracks active speech for BOTH completing utterances (results, repeats) and transient prompts
+ *    (launch greeting, "Scanning", permission/error guidance), including `onDone`, `onError`,
+ *    `onStop`, `interrupt()`, and safety timeouts, so the voice gate can accept only "stop" while
+ *    the app is speaking and resume shortly after speech ends, fails, or is cancelled.
+ *  - Interrupts active TalkBack speech before speaking so both voices do not talk over each other.
  *
  * All public methods and listener callbacks run on the main thread.
  */
@@ -33,6 +41,7 @@ class SpeechController(
 ) {
     interface Listener {
         fun onOfflineTtsAvailabilityChanged(available: Boolean)
+        fun onSpeechActiveChanged(active: Boolean)
         fun onCompletingSpeechFinished(utteranceId: String)
     }
 
@@ -40,24 +49,44 @@ class SpeechController(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val accessibilityManager =
+        appContext.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+
+    private val speechAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            Log.d(TAG, "Audio focus lost ($change); stopping current speech")
+            interrupt()
+        }
+    }
+
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+
     private var engine: TextToSpeech? = null
     private var initializing = false
     private var ready = false
     private var initFailed = false
-    private var announceSetupOnNextInit = true
     private var offlineVoiceAvailable: Boolean? = null
     private var pending: PendingSpeech? = null
-    private var completingUtteranceId: String? = null
+    private var activeUtteranceId: String? = null
+    private var activeUtteranceCompleting = false
+    private var speechActive = false
     private var speechTimeoutJob: Job? = null
     private var utteranceCounter = 0L
 
     val isReady: Boolean get() = ready
     val hasFailed: Boolean get() = initFailed
+    val hasOfflineVoice: Boolean get() = offlineVoiceAvailable == true
 
     /** Starts the TTS engine. Must be called once from the main thread. */
-    fun start(announceSetupIfMissing: Boolean = true) {
+    fun start() {
         if (initializing || ready) return
-        announceSetupOnNextInit = announceSetupIfMissing
         initializing = true
         initFailed = false
         try {
@@ -67,52 +96,56 @@ class SpeechController(
         }
         engine = TextToSpeech(appContext) { status -> runOnMain { onInit(status) } }
     }
+
     /**
      * Speaks one completing utterance, replacing anything currently speaking. The listener is always
-     * notified exactly once on the main thread (onDone, onError, immediate failure or safety timeout).
+     * notified exactly once on the main thread (onDone, onError, onStop, immediate failure, missing
+     * offline voice, or safety timeout).
      */
     fun speakCompleting(text: String) {
         runOnMain {
             val utteranceId = "${++utteranceCounter}-completing"
-            cancelTimeout()
-            completingUtteranceId = utteranceId
-            armTimeout(utteranceId)
             submit(PendingSpeech(text, utteranceId, completing = true))
         }
     }
 
-    /** Speaks a short prompt. Only call while no completing utterance is in progress. */
+    /** Speaks a short prompt using the offline TTS voice only. */
     fun speakTransient(text: String) {
         runOnMain {
-            cancelTimeout()
-            completingUtteranceId = null
             val utteranceId = "${++utteranceCounter}-transient"
             submit(PendingSpeech(text, utteranceId, completing = false))
         }
     }
 
-    /** Stops speech immediately, drops any pending utterance and invalidates pending callbacks. */
+    /** Stops speech immediately, drops any pending utterance, and invalidates active callbacks. */
     fun interrupt() {
         runOnMain {
             cancelTimeout()
-            completingUtteranceId = null
+            val hadActive = activeUtteranceId != null
+            activeUtteranceId = null
+            activeUtteranceCompleting = false
             pending = null
             try {
                 engine?.stop()
             } catch (e: Exception) {
                 Log.w(TAG, "TTS stop failed", e)
             }
+            abandonAudioFocus()
+            if (hadActive || speechActive) {
+                setSpeechActive(false)
+            }
         }
     }
 
-    /** Re-checks installed voices, e.g. after returning from Android Settings. */
-    fun refreshOfflineVoice(announceIfMissing: Boolean = false) {
+    /** Re-checks installed offline English voices, e.g. when returning from Android Settings. */
+    fun refreshOfflineVoice() {
         runOnMain {
             if (!ready) return@runOnMain
-            val available = applyBestVoice()
+            val available = applyOfflineEnglishVoice()
             announceAvailability(available)
-            if (!available && announceIfMissing && completingUtteranceId == null && pending == null) {
-                speakTransientInternal(VoiceSetupMessages.TTS_MISSING)
+            if (!available && activeUtteranceId != null) {
+                val id = activeUtteranceId!!
+                finishActiveUtterance(id)
             }
         }
     }
@@ -121,16 +154,22 @@ class SpeechController(
     fun retryInitialize() {
         runOnMain {
             if (ready || initializing) return@runOnMain
-            start(announceSetupIfMissing = true)
+            start()
         }
     }
 
     fun shutdown() {
         cancelTimeout()
-        completingUtteranceId = null
+        activeUtteranceId = null
+        activeUtteranceCompleting = false
         pending = null
         ready = false
         initializing = false
+        abandonAudioFocus()
+        if (speechActive) {
+            speechActive = false
+            listener.onSpeechActiveChanged(false)
+        }
         try {
             engine?.stop()
             engine?.shutdown()
@@ -139,6 +178,7 @@ class SpeechController(
         }
         engine = null
     }
+
     private fun onInit(status: Int) {
         initializing = false
         if (status != TextToSpeech.SUCCESS || engine == null) {
@@ -147,44 +187,68 @@ class SpeechController(
             announceAvailability(false)
             val dropped = pending
             pending = null
-            if (dropped != null && dropped.completing) finishCompleting(dropped.utteranceId)
+            if (dropped != null && dropped.completing) {
+                listener.onCompletingSpeechFinished(dropped.utteranceId)
+            }
+            setSpeechActive(false)
             return
         }
         ready = true
         initFailed = false
+        try {
+            engine?.setAudioAttributes(speechAudioAttributes)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to set TTS audio attributes", e)
+        }
         installListener()
-        val available = applyBestVoice()
+        val available = applyOfflineEnglishVoice()
         announceAvailability(available)
         val queued = pending
         pending = null
-        when {
-            queued != null -> enqueueNow(queued)
-            available -> Unit
-            announceSetupOnNextInit -> speakTransientInternal(VoiceSetupMessages.TTS_MISSING)
+        if (queued != null) {
+            if (available) {
+                enqueueNow(queued)
+            } else if (queued.completing) {
+                listener.onCompletingSpeechFinished(queued.utteranceId)
+            }
         }
     }
 
     private fun installListener() {
         engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) {
+                if (utteranceId == null) return
+                runOnMain {
+                    if (activeUtteranceId == utteranceId) {
+                        setSpeechActive(true)
+                    }
+                }
+            }
 
             override fun onDone(utteranceId: String?) {
-                if (utteranceId != null) runOnMain { finishCompleting(utteranceId) }
+                if (utteranceId != null) runOnMain { finishActiveUtterance(utteranceId) }
             }
 
             @Suppress("DEPRECATION")
             override fun onError(utteranceId: String?) {
-                if (utteranceId != null) runOnMain { finishCompleting(utteranceId) }
+                if (utteranceId != null) runOnMain { finishActiveUtterance(utteranceId) }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                if (utteranceId != null) runOnMain { finishCompleting(utteranceId) }
+                if (utteranceId != null) runOnMain { finishActiveUtterance(utteranceId) }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId != null) runOnMain { finishActiveUtterance(utteranceId) }
             }
         })
     }
 
-    /** Picks an offline English voice when available. Returns true only when such a voice was applied. */
-    private fun applyBestVoice(): Boolean {
+    /**
+     * Picks ONLY an installed offline English voice (`!isNetworkConnectionRequired`).
+     * Never falls back to `setLanguage(Locale.US)`, which may resolve to a network voice.
+     */
+    private fun applyOfflineEnglishVoice(): Boolean {
         val tts = engine ?: return false
         val voices: Set<Voice>? = try {
             tts.voices
@@ -192,8 +256,9 @@ class SpeechController(
             Log.w(TAG, "Unable to list TTS voices", e)
             null
         }
-        val offlineEnglish = voices.orEmpty()
-            .filter { it.locale.language.equals("en", ignoreCase = true) && !it.isNetworkConnectionRequired }
+        val offlineEnglish = voices.orEmpty().filter { voice ->
+            voice.locale.language.equals("en", ignoreCase = true) && !voice.isNetworkConnectionRequired
+        }
         val preferred = offlineEnglish.firstOrNull { it.locale.country.equals("US", ignoreCase = true) }
             ?: offlineEnglish.firstOrNull()
         if (preferred != null) {
@@ -205,29 +270,22 @@ class SpeechController(
             }
             if (applied) return true
         }
-        // Fall back to the default US language so at least some speech can be attempted. The voice is not
-        // confirmed offline, so the caller still reports offline TTS as missing.
-        try {
-            tts.setLanguage(Locale.US)
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to set TTS language", e)
-        }
         return false
-    }
-    private fun speakTransientInternal(text: String) {
-        cancelTimeout()
-        completingUtteranceId = null
-        submit(PendingSpeech(text, "${++utteranceCounter}-transient", completing = false))
     }
 
     private fun submit(speech: PendingSpeech) {
         val tts = engine
         if (!ready || tts == null) {
             if (initFailed) {
-                if (speech.completing) finishCompleting(speech.utteranceId)
+                if (speech.completing) listener.onCompletingSpeechFinished(speech.utteranceId)
             } else {
                 pending = speech
             }
+            return
+        }
+        if (offlineVoiceAvailable != true) {
+            // Strictly offline: do not speak when no offline English voice is installed.
+            if (speech.completing) listener.onCompletingSpeechFinished(speech.utteranceId)
             return
         }
         enqueueNow(speech)
@@ -235,34 +293,55 @@ class SpeechController(
 
     private fun enqueueNow(speech: PendingSpeech) {
         val tts = engine
-        if (!ready || tts == null) {
-            if (speech.completing) finishCompleting(speech.utteranceId)
+        if (!ready || tts == null || offlineVoiceAvailable != true) {
+            if (speech.completing) listener.onCompletingSpeechFinished(speech.utteranceId)
             return
         }
+        cancelTimeout()
+        activeUtteranceId = speech.utteranceId
+        activeUtteranceCompleting = speech.completing
+        setSpeechActive(true)
+        armTimeout(speech.utteranceId, if (speech.completing) COMPLETING_TIMEOUT_MS else TRANSIENT_TIMEOUT_MS)
+
+        interruptTalkBackIfActive()
+        requestAudioFocus()
+
         val result = try {
             tts.speak(speech.text, TextToSpeech.QUEUE_FLUSH, Bundle(), speech.utteranceId)
         } catch (e: Exception) {
             Log.w(TAG, "TTS speak failed", e)
             TextToSpeech.ERROR
         }
-        if (result == TextToSpeech.ERROR && speech.completing) {
-            finishCompleting(speech.utteranceId)
+        if (result == TextToSpeech.ERROR) {
+            finishActiveUtterance(speech.utteranceId)
         }
     }
 
-    private fun finishCompleting(utteranceId: String) {
-        if (completingUtteranceId != utteranceId) return
-        completingUtteranceId = null
+    private fun finishActiveUtterance(utteranceId: String) {
+        if (activeUtteranceId != utteranceId) return
+        val wasCompleting = activeUtteranceCompleting
+        activeUtteranceId = null
+        activeUtteranceCompleting = false
         cancelTimeout()
         if (pending?.utteranceId == utteranceId) pending = null
-        listener.onCompletingSpeechFinished(utteranceId)
+        abandonAudioFocus()
+        setSpeechActive(false)
+        if (wasCompleting) {
+            listener.onCompletingSpeechFinished(utteranceId)
+        }
     }
 
-    private fun armTimeout(utteranceId: String) {
+    private fun setSpeechActive(active: Boolean) {
+        if (speechActive == active) return
+        speechActive = active
+        listener.onSpeechActiveChanged(active)
+    }
+
+    private fun armTimeout(utteranceId: String, timeoutMs: Long) {
         speechTimeoutJob?.cancel()
         speechTimeoutJob = scope.launch {
-            delay(SPEECH_TIMEOUT_MS)
-            runOnMain { finishCompleting(utteranceId) }
+            delay(timeoutMs)
+            runOnMain { finishActiveUtterance(utteranceId) }
         }
     }
 
@@ -277,12 +356,67 @@ class SpeechController(
         listener.onOfflineTtsAvailabilityChanged(available)
     }
 
+    private fun interruptTalkBackIfActive() {
+        val am = accessibilityManager ?: return
+        try {
+            val spokenEnabled = am.isEnabled && (
+                am.isTouchExplorationEnabled ||
+                    am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_SPOKEN).isNotEmpty()
+                )
+            if (spokenEnabled) {
+                am.interrupt()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to interrupt accessibility speech", e)
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(speechAudioAttributes)
+                    .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                    .build()
+                    .also { focusRequest = it }
+                hasAudioFocus = am.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                hasAudioFocus = am.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_NOTIFICATION,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio focus request failed", e)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        hasAudioFocus = false
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusChangeListener)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio focus abandon failed", e)
+        }
+    }
+
     private fun runOnMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
     }
 
     companion object {
         private const val TAG = "MedReadSpeech"
-        private const val SPEECH_TIMEOUT_MS = 20_000L
+        private const val COMPLETING_TIMEOUT_MS = 20_000L
+        private const val TRANSIENT_TIMEOUT_MS = 10_000L
     }
 }

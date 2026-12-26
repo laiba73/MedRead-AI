@@ -29,8 +29,13 @@ object ResultMessages {
     const val SPEAKING = "Speaking"
     const val MIC_PERMISSION_NEEDED =
         "Microphone permission is needed for voice commands. Allow microphone access for MedRead AI in " +
-            "Android Settings."
+            "Android Settings. Android's permission dialog may need TalkBack or help the first time."
+    const val PERMISSIONS_NEEDED =
+        "MedRead AI needs camera and microphone permissions. Tap Continue to allow them. " +
+            "Android's permission dialog may need TalkBack or help the first time."
     const val TORCH_UNAVAILABLE = "Torch is not available on this camera."
+    const val CAMERA_UNAVAILABLE =
+        "Camera could not start. Close other camera apps and restart MedRead AI."
 
     fun unsafe(): SpokenResult = SpokenResult(UNSAFE, expired = false)
 

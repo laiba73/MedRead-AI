@@ -17,9 +17,15 @@ class VoiceCommandDeduper {
     }
 
     fun accept(command: VoiceCommand, nowMs: Long): Boolean {
-        if (lastCommand == command && nowMs - lastTimeMs < DEDUP_WINDOW_MS) return false
+        val elapsed = nowMs - lastTimeMs
+        if (lastCommand == command && elapsed >= 0L && elapsed < DEDUP_WINDOW_MS) return false
         lastCommand = command
         lastTimeMs = nowMs
         return true
+    }
+
+    fun reset() {
+        lastCommand = null
+        lastTimeMs = 0L
     }
 }
