@@ -159,28 +159,35 @@ private fun PermissionGate(
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Image(
-                painter = painterResource(R.drawable.ic_medread_logo),
-                contentDescription = "MedRead AI logo: a medicine capsule with reading lines inside scan brackets.",
-                modifier = Modifier.size(104.dp),
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "MedRead AI",
-                color = HighContrastYellow,
-                fontSize = 40.sp,
-                lineHeight = 46.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text = "Created by Laiba",
-                color = HighContrastWhite,
-                fontSize = 20.sp,
-                lineHeight = 26.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_medread_logo),
+                    contentDescription = "MedRead AI logo: a medicine capsule with reading lines inside scan brackets.",
+                    modifier = Modifier.size(88.dp),
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "MedRead AI",
+                        color = HighContrastYellow,
+                        fontSize = 34.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = "Created by Laiba",
+                        color = HighContrastWhite,
+                        fontSize = 19.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = "Reads medicine names and printed expiry dates completely offline.",
                 color = HighContrastWhite,
