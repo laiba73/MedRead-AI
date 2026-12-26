@@ -26,9 +26,10 @@ may only say the printed expiry date has or has not passed and ask the user to c
 
 1. **Offline NFR**: after install, everything works in Airplane Mode. No servers, no cloud APIs, no
    analytics, no accounts, no runtime model downloads.
-2. **No INTERNET permission**: do not request `android.permission.INTERNET`. Declare it with
-   `tools:node="remove"` in the main manifest so manifest merging strips it even if a library adds it.
-   Verify its absence in both the **merged manifest** and the **built APK** (`aapt2 dump permissions`).
+2. **No network permissions**: do not request `android.permission.INTERNET` or
+   `android.permission.ACCESS_NETWORK_STATE`. Declare both with
+   `tools:node="remove"` in the main manifest so manifest merging strips them even if a library adds them.
+   Verify their absence in both the **merged manifest** and the **built APK** (`aapt2 dump permissions`).
 3. **No photo storage**: never write camera frames or images to disk or media storage. Use CameraX
    `Preview` + `ImageAnalysis` only; no `ImageCapture`; close every `ImageProxy`.
 4. **No fake data**: no hardcoded demo medicines, no sample results, no login.
@@ -182,8 +183,8 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
 - `CameraPreview` binds `Preview` + `ImageAnalysis` to `DEFAULT_BACK_CAMERA`; exposes a `TorchController`
   to the ViewModel using `camera.cameraControl.enableTorch`; reports unavailable torch/camera gracefully
   (camera failure shows a status message and speaks it when idle); unbinds on dispose.
-- `AndroidManifest.xml`: permissions `CAMERA`, `RECORD_AUDIO`, `VIBRATE` (+ `INTERNET` with
-  `tools:node="remove"`); `<queries>` for `android.speech.RecognitionService` and
+- `AndroidManifest.xml`: permissions `CAMERA`, `RECORD_AUDIO`, `VIBRATE` (+ `INTERNET` and
+  `ACCESS_NETWORK_STATE` with `tools:node="remove"`); `<queries>` for `android.speech.RecognitionService` and
   `android.intent.action.TTS_SERVICE`; `allowBackup="false"`, `usesCleartextTraffic="false"`; back camera
   required, flash and microphone optional.
 - Compose Material 3 theme with black/yellow/white high-contrast color scheme.
@@ -195,10 +196,10 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
 - Write comprehensive JUnit 4 tests and make `./gradlew test` pass.
 - Make `./gradlew assembleDebug` produce `app/build/outputs/apk/debug/app-debug.apk`.
 - `.github/workflows/build-apk.yml` (JDK 17, Ubuntu, Gradle wrapper): run `./gradlew test`, run
-  `./gradlew assembleDebug`, fail if `INTERNET` appears in any merged manifest, fail if it appears in
-  `aapt2 dump permissions`, verify bundled OCR native lib + model assets exist in the APK, upload the APK
-  artifact (`MedRead-AI-debug-apk`) and test reports. If a local Android SDK is unavailable, CI is the
-  authoritative build; fix every failure and push until the workflow is green.
+  `./gradlew assembleDebug`, fail if `INTERNET` or `ACCESS_NETWORK_STATE` appears in any merged manifest,
+  fail if either appears in `aapt2 dump permissions`, verify bundled OCR native lib + model assets exist in
+  the APK, upload the APK artifact (`MedRead-AI-debug-apk`) and test reports. If a local Android SDK is
+  unavailable, CI is the authoritative build; fix every failure and push until the workflow is green.
 - Add an `emulator-smoke` CI job that installs the built debug APK on an API 34 x86_64 emulator and fails on
   any crash/ANR or loss of the resumed `MainActivity` across: cold first launch, main camera screen with
   permissions granted, and tapping the preview to start a scan. Upload diagnostics (logcat, crash buffer,
@@ -209,7 +210,7 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
 
 ## Safety and Privacy Checklist (must all be true)
 
-- [ ] No `android.permission.INTERNET` in merged manifest or APK.
+- [ ] No `android.permission.INTERNET` or `android.permission.ACCESS_NETWORK_STATE` in merged manifest or APK.
 - [ ] No networking APIs or SDKs in app code.
 - [ ] No photo/file saving of camera frames; no `ImageCapture`.
 - [ ] No dosage/medical advice; never says "safe" / "good to take".

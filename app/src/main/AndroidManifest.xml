@@ -7,12 +7,15 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <!--
-      MedRead AI never uses the network. INTERNET is declared here only to be removed with tools:node="remove"
-      in case any bundled library manifest tries to add it. The CI workflow verifies the merged manifest and
-      the built APK contain no android.permission.INTERNET.
+      MedRead AI never uses the network. INTERNET and ACCESS_NETWORK_STATE are declared here only to be
+      removed with tools:node="remove" in case any bundled library manifest tries to add them. The CI
+      workflow verifies the merged manifest and the built APK contain neither permission.
     -->
     <uses-permission
         android:name="android.permission.INTERNET"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
 
     <uses-feature
