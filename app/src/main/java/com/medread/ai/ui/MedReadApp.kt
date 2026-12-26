@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -65,6 +68,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.medread.ai.R
 import com.medread.ai.MedReadViewModel
 import com.medread.ai.StatusTone
 import com.medread.ai.UiState
@@ -155,6 +159,12 @@ private fun PermissionGate(
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center,
         ) {
+            Image(
+                painter = painterResource(R.drawable.ic_medread_logo),
+                contentDescription = "MedRead AI logo: a medicine capsule with reading lines inside scan brackets.",
+                modifier = Modifier.size(104.dp),
+            )
+            Spacer(Modifier.height(12.dp))
             Text(
                 text = "MedRead AI",
                 color = HighContrastYellow,
@@ -162,6 +172,13 @@ private fun PermissionGate(
                 lineHeight = 46.sp,
                 fontWeight = FontWeight.Black,
                 modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "Created by Laiba",
+                color = HighContrastWhite,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(12.dp))
             Text(
@@ -449,14 +466,25 @@ private fun StatusBanner(text: String, tone: StatusTone) {
                 contentDescription = "Status: $text"
             },
     ) {
-        Text(
-            text = text,
-            color = foreground,
-            fontSize = if (urgent) 28.sp else 25.sp,
-            lineHeight = if (urgent) 34.sp else 31.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_medread_logo),
+                contentDescription = null,
+                modifier = Modifier.size(40.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = text,
+                color = foreground,
+                fontSize = if (urgent) 28.sp else 25.sp,
+                lineHeight = if (urgent) 34.sp else 31.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

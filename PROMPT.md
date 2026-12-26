@@ -161,8 +161,19 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
   labels, bright yellow background, black text; disabled states still legible.
 - All functional text >= 17-40 sp, high contrast, scrollable notice cards so long instructions never push
   controls off-screen.
-- Permission gate screen: app name, one-line purpose, Camera / Microphone / Offline points, primary
-  button, and Open app settings after a request.
+- Permission gate screen: custom logo, app name, "Created by Laiba", one-line purpose, Camera / Microphone /
+  Offline points, primary button, and Open app settings after a request.
+- The high-contrast status banner on the main screen also carries the small logo mark next to the status text.
+
+## Branding and Attribution
+
+- Provide a **unique, original MedRead AI logo** (not a generic Android or stock medical-cross icon): a
+  two-tone medicine capsule with black "reading lines" framed by four scan brackets, on a black badge with
+  the app's yellow outline. Use it for the adaptive/legacy launcher icons, the permission screen, the
+  status banner, and as `docs/logo.svg` + `docs/logo.png` for the README.
+- The repository has exactly **one contributor: Laiba** (`@laiba73`). `LICENSE` reads
+  `Copyright (c) 2026 Laiba`; README, in-app permission screen and LICENSE must not list additional people or
+  "contributors" in the plural.
 
 ## Platform Requirements to Satisfy
 
@@ -188,8 +199,13 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
   `aapt2 dump permissions`, verify bundled OCR native lib + model assets exist in the APK, upload the APK
   artifact (`MedRead-AI-debug-apk`) and test reports. If a local Android SDK is unavailable, CI is the
   authoritative build; fix every failure and push until the workflow is green.
-- Include `.gitignore`, MIT `LICENSE`, and a detailed `README.md` covering Problem Statement, Offline
-  Architecture, Voice Commands, APK Build & Offline Test Steps, Limitations, Libraries Used, AI Tools Used.
+- Add an `emulator-smoke` CI job that installs the built debug APK on an API 34 x86_64 emulator and fails on
+  any crash/ANR or loss of the resumed `MainActivity` across: cold first launch, main camera screen with
+  permissions granted, and tapping the preview to start a scan. Upload diagnostics (logcat, crash buffer,
+  screenshots) on every run.
+- Include `.gitignore`, MIT `LICENSE` (sole copyright holder Laiba), and a detailed `README.md` covering
+  Problem Statement, Offline Architecture, Voice Commands, APK Build & Offline Test Steps, Limitations,
+  Libraries Used, AI Tools Used, the custom logo, and a single-contributor section naming Laiba.
 
 ## Safety and Privacy Checklist (must all be true)
 
@@ -203,7 +219,9 @@ voice is installed (`Voice.isNetworkConnectionRequired == false`) or on-device r
 - [ ] Expired -> urgent vibration + `"Warning! This medicine is expired. Do not use it."`
 - [ ] Not expired -> `"The printed expiry date has not passed. Please confirm with a pharmacist."`
 - [ ] State machine never locks in `SCANNING` or `SPEAKING`; `Stop` and taps interrupt immediately.
-- [ ] Tests and debug APK build are green in CI; artifact uploaded.
+- [ ] Tests, debug APK build and the emulator launch/scan smoke test are green in CI; artifacts uploaded.
+- [ ] Unique MedRead AI logo is used for launcher icons, permission screen, banner and README.
+- [ ] Sole contributor is Laiba in README, LICENSE and the in-app credit; no plural "contributors".
 
 ## Final Report (state only verified facts)
 

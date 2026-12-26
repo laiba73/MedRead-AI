@@ -1,6 +1,12 @@
+<p align="center">
+  <img src="docs/logo.png" alt="MedRead AI logo: a two-tone medicine capsule with reading lines inside four scan brackets, on a black badge with a yellow border" width="160">
+</p>
+
 # MedRead AI
 
 **A 100% offline Android medicine-name and expiry-date reader for blind and low-vision users.**
+
+Sole contributor: **Laiba** ([@laiba73](https://github.com/laiba73)).
 
 MedRead AI points the phone camera at a medicine box, reads the printed medicine name and expiry date
 on the device, and speaks the result in clear English. It never uses the internet, never saves photos,
@@ -56,6 +62,10 @@ MedRead AI solves a deliberately narrow, safety-critical problem **entirely on t
 - **Offline voice setup guidance**: if an offline English TTS voice or offline speech recognizer is not
   installed, the app shows a persistent, TalkBack-readable notice with step-by-step Android Settings
   instructions and speaks them. Buttons and screen taps keep working regardless.
+- **Custom MedRead AI logo**: an original two-tone medicine capsule with black "reading lines", framed by
+  four scan brackets, on a black badge with the app's yellow outline. It is used for the adaptive and legacy
+  launcher icons and appears in the app's permission screen and status banner. Source assets:
+  [`docs/logo.svg`](docs/logo.svg) and [`docs/logo.png`](docs/logo.png).
 
 ### What the App Never Does
 
@@ -225,6 +235,12 @@ pull requests:
 5. Verifies the bundled ML Kit OCR native library (`lib/*/libmlkit_google_ocr_pipeline.so`) and model
    assets (`assets/mlkit-google-ocr-models/...`) are packaged inside the APK.
 6. Uploads the APK as the `MedRead-AI-debug-apk` workflow artifact (plus unit test reports).
+7. Runs a separate **`emulator-smoke`** job that boots an Android 14 (API 34, `x86_64`) emulator, installs the
+   built debug APK, and exercises three phases: cold first launch (permission screen), main screen with
+   camera + microphone permissions granted, and tapping the preview centre to start a scan. Each phase must
+   leave the app process alive, keep `MainActivity` as the resumed activity, and produce **no**
+   `FATAL EXCEPTION` in logcat or the crash buffer (and no ANR). Logcats, crash buffers, activity dumps and
+   screenshots are uploaded as the `MedRead-AI-emulator-diagnostics` artifact even when the job fails.
 
 The expected debug APK is about 50 MB because the offline OCR model and native pipeline are bundled inside it.
 
@@ -291,10 +307,11 @@ Be aware of these real-world constraints; the app is designed to fail **safe**, 
 
 - **No physical-phone validation has been performed in this repository's build environment.** The pure
   Kotlin core is covered by 78 JVM unit tests, and the Android build + offline manifests are verified in
-  GitHub Actions, but real-device behaviour of CameraX, bundled ML Kit OCR accuracy, TTS voice selection,
-  on-device `SpeechRecognizer`, torch control, vibration and TalkBack announcements on specific phones has
-  **not** been tested here. Treat the first install on a phone as acceptance testing (see the checklist
-  above).
+  GitHub Actions. The `emulator-smoke` job runs the built APK on a headless Android 14 (`x86_64`) emulator
+  to catch startup and scan-path crashes (first launch, camera screen, preview tap), but an emulator cannot
+  validate real camera autofocus/exposure, OCR accuracy on printed medicine boxes, TTS audio, offline
+  `SpeechRecognizer` behaviour with a real voice pack, torch hardware, vibration feel or TalkBack speech.
+  Treat the first install on a physical phone as acceptance testing (see the checklist above).
 - **Bundled model size**: bundling the ML Kit Latin OCR model and native pipeline increases APK size
   compared with unbundled, network-downloaded recognition. This is the deliberate cost of offline
   operation.
@@ -348,10 +365,15 @@ advertising SDKs are included. Android's built-in `TextToSpeech`, `SpeechRecogni
 
 ```
 .
-├── .github/workflows/build-apk.yml        # CI: test, build, offline manifest/APK checks, artifact upload
+├── .github/
+│   ├── workflows/build-apk.yml            # CI: test, build, offline checks, emulator smoke test, artifact upload
+│   └── scripts/emulator-smoke.sh          # API 34 emulator launch + scan crash smoke test
+├── docs/
+│   ├── logo.png                           # Rendered MedRead AI logo (1024x1024)
+│   └── logo.svg                           # Vector source of the custom MedRead AI logo
 ├── PROMPT.md                              # Refined prompt / specification used to build MedRead AI
 ├── README.md
-├── LICENSE                                # MIT
+├── LICENSE                                # MIT (Copyright (c) 2026 Laiba)
 ├── settings.gradle.kts / build.gradle.kts / gradle.properties
 ├── gradle/libs.versions.toml
 ├── gradlew / gradlew.bat / gradle/wrapper/
@@ -376,7 +398,7 @@ advertising SDKs are included. Android's built-in `TextToSpeech`, `SpeechRecogni
         │   │       ├── ResultMessages.kt
         │   │       ├── FrameQuality.kt
         │   │       └── VoiceSetupMessages.kt
-        │   └── res/                       # strings, theme, launcher icon
+        │   └── res/                       # strings, theme, custom MedRead AI launcher/badge logo vectors
         └── test/java/com/medread/ai/core/ # 78 JUnit tests
 ```
 
@@ -414,9 +436,15 @@ Run them with:
 
 ---
 
+## Contributor
+
+**Laiba** ([@laiba73](https://github.com/laiba73)) is the sole contributor to this repository.
+
+---
+
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Laiba.
 
 **Safety reminder:** MedRead AI only reads printed packaging text and reports what it sees. It is not a
 substitute for a pharmacist or doctor. If the result is unclear, conflicting, or unexpected, do not use the

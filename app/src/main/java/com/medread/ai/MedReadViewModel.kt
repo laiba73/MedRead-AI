@@ -97,7 +97,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onSpeechSetupUnavailable() {
-            onSpeechSetupUnavailable()
+            handleSpeechSetupUnavailable()
         }
 
         override fun onMicrophonePermissionLost() {
@@ -201,7 +201,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         voice.resetAndStart()
     }
 
-    private fun onSpeechSetupUnavailable() {
+    private fun handleSpeechSetupUnavailable() {
         val wasMissing = _uiState.value.speechSetupMissing
         _uiState.update { it.copy(speechSetupMissing = true, voiceListening = false) }
         if (!wasMissing) {
