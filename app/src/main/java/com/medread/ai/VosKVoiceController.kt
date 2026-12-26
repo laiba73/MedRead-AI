@@ -65,7 +65,7 @@ class VosKVoiceController(
     fun start(context: Context) {
         if (modelReady) return
         val entries = try {
-            context.applicationAssets.list(MODEL_ASSET)
+            context.assets.list(MODEL_ASSET)
         } catch (e: Exception) {
             null
         }
