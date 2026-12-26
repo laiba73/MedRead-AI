@@ -1,0 +1,144 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test, build and verify offline debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests (./gradlew test)
+        run: ./gradlew test --stacktrace --no-daemon
+
+      - name: Show unit test summary
+        if: always()
+        run: |
+          for dir in app/build/test-results/testDebugUnitTest app/build/test-results/testReleaseUnitTest; do
+            if [ -d "$dir" ]; then
+              echo "== $dir =="
+              grep -h "<testsuite " "$dir"/*.xml || true
+            fi
+          done
+
+      - name: Build debug APK (./gradlew assembleDebug)
+        run: ./gradlew assembleDebug --stacktrace --no-daemon
+
+      - name: Verify APK exists
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          ls -l "$APK"
+          sha256sum "$APK"
+
+      - name: Verify no INTERNET permission in merged manifest
+        run: |
+          echo "Merged manifest candidates:"
+          MANIFESTS=$(find app/build/intermediates -type f -name AndroidManifest.xml -path '*merged*' | sort)
+          if [ -z "$MANIFESTS" ]; then
+            echo "::error::No merged manifest found under app/build/intermediates"
+            exit 1
+          fi
+          echo "$MANIFESTS"
+          FAIL=0
+          for m in $MANIFESTS; do
+            echo "--- $m"
+            if grep -q 'android.permission.INTERNET' "$m"; then
+              echo "::error::INTERNET permission found in $m"
+              FAIL=1
+            fi
+            grep -n 'uses-permission' "$m" || true
+          done
+          if [ "$FAIL" -ne 0 ]; then exit 1; fi
+          echo "OK: android.permission.INTERNET is absent from every merged manifest."
+
+      - name: Verify app source uses no network APIs
+        run: |
+          if grep -RInE 'HttpURLConnection|HttpsURLConnection|OkHttp|Retrofit|URLConnection|java\.net\.|WebView|Socket\(' app/src/main/java app/src/main/AndroidManifest.xml; then
+            echo "::error::Network API usage found in app source"
+            exit 1
+          fi
+          echo "OK: no network API usage in app source."
+
+      - name: Verify APK permissions and bundled offline OCR
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name aapt2 | sort -V | tail -n 1)
+          echo "Using $AAPT2"
+          "$AAPT2" dump permissions "$APK" | tee apk-permissions.txt
+          if grep -q 'android.permission.INTERNET' apk-permissions.txt; then
+            echo "::error::INTERNET permission found in built APK"
+            exit 1
+          fi
+          echo "OK: android.permission.INTERNET is absent from the built APK."
+          echo "Checking bundled ML Kit OCR model and native pipeline:"
+          unzip -l "$APK" | tee apk-contents.txt | grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models' || true
+          grep -q 'libmlkit_google_ocr_pipeline.so' apk-contents.txt
+          grep -q 'mlkit-google-ocr-models' apk-contents.txt
+          echo "OK: bundled OCR native library and model assets are packaged in the APK."
+          echo "Saved APK permissions and contents listings:"
+          cp apk-permissions.txt app/build/outputs/apk/debug/apk-permissions.txt
+          cp apk-contents.txt app/build/outputs/apk/debug/apk-contents.txt
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MedRead-AI-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/apk-permissions.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MedRead-AI-test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## MedRead AI build summary"
+            echo ""
+            echo "- Unit tests: \`./gradlew test\`"
+            if [ -f app/build/outputs/apk/debug/apk-permissions.txt ]; then
+              echo "- APK permissions:"
+              echo '```'
+              cat app/build/outputs/apk/debug/apk-permissions.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
