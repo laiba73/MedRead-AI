@@ -59,7 +59,7 @@ jobs:
           ls -l "$APK"
           sha256sum "$APK"
 
-      - name: Verify no INTERNET permission in merged manifest
+      - name: Verify merged manifest permissions (no INTERNET)
         run: |
           echo "Merged manifest candidates:"
           MANIFESTS=$(find app/build/intermediates -type f -name AndroidManifest.xml -path '*merged*' | sort)
@@ -68,6 +68,10 @@ jobs:
             exit 1
           fi
           echo "$MANIFESTS"
+          # Reviewed permission set: camera and microphone (runtime), vibration, the normal
+          # ACCESS_NETWORK_STATE permission contributed by bundled ML Kit libraries (cannot open any
+          # connection without INTERNET), and AndroidX Core's app-signature receiver permission.
+          ALLOWED_RE='^(android\.permission\.(CAMERA|RECORD_AUDIO|VIBRATE|ACCESS_NETWORK_STATE)|com\.medread\.ai\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$'
           FAIL=0
           for m in $MANIFESTS; do
             echo "--- $m"
@@ -76,9 +80,16 @@ jobs:
               FAIL=1
             fi
             grep -n 'uses-permission' "$m" || true
+            while IFS= read -r perm; do
+              [ -z "$perm" ] && continue
+              if ! echo "$perm" | grep -Eq "$ALLOWED_RE"; then
+                echo "::error::Unexpected permission '$perm' in $m"
+                FAIL=1
+              fi
+            done < <(grep 'uses-permission' "$m" | grep -o 'android:name="[^"]*"' | sed -E 's/android:name="([^"]*)"/\1/')
           done
           if [ "$FAIL" -ne 0 ]; then exit 1; fi
-          echo "OK: android.permission.INTERNET is absent from every merged manifest."
+          echo "OK: android.permission.INTERNET is absent from every merged manifest and only the reviewed permission set is present."
 
       - name: Verify app source uses no network APIs
         run: |
@@ -99,7 +110,15 @@ jobs:
             echo "::error::INTERNET permission found in built APK"
             exit 1
           fi
-          echo "OK: android.permission.INTERNET is absent from the built APK."
+          ALLOWED_RE='^(android\.permission\.(CAMERA|RECORD_AUDIO|VIBRATE|ACCESS_NETWORK_STATE)|com\.medread\.ai\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$'
+          while IFS= read -r perm; do
+            [ -z "$perm" ] && continue
+            if ! echo "$perm" | grep -Eq "$ALLOWED_RE"; then
+              echo "::error::Unexpected permission '$perm' in built APK"
+              exit 1
+            fi
+          done < <(grep -E '^uses-permission(-sdk-[0-9]+)?:' apk-permissions.txt | sed -E "s/^uses-permission[^:]*: name='([^']*)'.*/\1/")
+          echo "OK: android.permission.INTERNET is absent from the built APK and only the reviewed permission set is declared."
           echo "Checking bundled ML Kit OCR model and native pipeline:"
           unzip -l "$APK" | tee apk-contents.txt | grep -E 'libmlkit_google_ocr_pipeline|mlkit-google-ocr-models' || true
           grep -q 'libmlkit_google_ocr_pipeline.so' apk-contents.txt

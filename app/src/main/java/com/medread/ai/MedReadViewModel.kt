@@ -118,6 +118,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     private var sessionCounter = 0L
     private var activeSessionId = 0L
     private var scanningActive = false // guarded by scanLock
+    private var qualityEpoch = 0L // guarded by scanLock; bumped whenever a frame is rejected
     private val ocrInFlight = AtomicBoolean(false)
     private var scanJob: Job? = null
 
@@ -314,6 +315,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         val session: Long
         synchronized(scanLock) {
             accumulator.reset()
+            qualityEpoch = 0L
             sessionCounter += 1L
             activeSessionId = sessionCounter
             scanningActive = true
@@ -348,6 +350,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         synchronized(scanLock) {
             activeSessionId = 0L
             scanningActive = false
+            qualityEpoch = 0L
             accumulator.reset()
         }
         if (!stateMachine.requestResultSpeech()) return
@@ -367,6 +370,7 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         synchronized(scanLock) {
             activeSessionId = 0L
             scanningActive = false
+            qualityEpoch = 0L
             accumulator.reset()
         }
     }
@@ -377,7 +381,14 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         cancelScanSession()
         speech.interrupt()
         pendingSpeechSetupAnnouncement = false
-        _uiState.update { it.copy(scanState = stateMachine.state, voiceListening = false) }
+        _uiState.update {
+            it.copy(
+                scanState = stateMachine.state,
+                statusText = ResultMessages.READY,
+                statusTone = StatusTone.NORMAL,
+                voiceListening = false,
+            )
+        }
     }
 
     /** User-requested Stop (voice) or tap during scanning/speaking. TTS is silenced immediately. */
@@ -440,18 +451,25 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
     @OptIn(ExperimentalGetImage::class)
     fun onCameraFrame(imageProxy: ImageProxy) {
         val session: Long
+        val epoch: Long
         synchronized(scanLock) {
             if (!scanningActive) {
                 imageProxy.close()
                 return
             }
             session = activeSessionId
+            epoch = qualityEpoch
         }
 
         val quality = evaluateQuality(imageProxy)
         if (!quality.acceptable) {
             synchronized(scanLock) {
-                if (scanningActive && activeSessionId == session) accumulator.onRejectedFrame()
+                if (scanningActive && activeSessionId == session) {
+                    accumulator.onRejectedFrame()
+                    // Any OCR still in flight was captured before this blurry frame, so its result
+                    // must not count as part of the new consecutive-frame streak.
+                    qualityEpoch++
+                }
             }
             imageProxy.close()
             return
@@ -476,10 +494,10 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
         try {
             textRecognizer.process(inputImage)
-                .addOnSuccessListener { text -> handleOcrSuccess(session, text) }
+                .addOnSuccessListener { text -> handleOcrSuccess(session, epoch, text) }
                 .addOnFailureListener { error ->
                     Log.w(TAG, "OCR failed", error)
-                    handleOcrFailure(session)
+                    handleOcrFailure(session, epoch)
                 }
                 .addOnCompleteListener {
                     ocrInFlight.set(false)
@@ -511,15 +529,16 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun handleOcrSuccess(session: Long, text: Text) {
-        runOnMain { processOcrResult(session, text) }
+    private fun handleOcrSuccess(session: Long, epoch: Long, text: Text) {
+        runOnMain { processOcrResult(session, epoch, text) }
     }
 
-    private fun handleOcrFailure(session: Long) {
+    private fun handleOcrFailure(session: Long, epoch: Long) {
         runOnMain {
             val rejected = synchronized(scanLock) {
-                if (scanningActive && activeSessionId == session) {
+                if (scanningActive && activeSessionId == session && qualityEpoch == epoch) {
                     accumulator.onRejectedFrame()
+                    qualityEpoch++
                     true
                 } else {
                     false
@@ -531,12 +550,12 @@ class MedReadViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun processOcrResult(session: Long, text: Text) {
+    private fun processOcrResult(session: Long, epoch: Long, text: Text) {
         val mlLines: List<Text.Line> = text.textBlocks.flatMap { block -> block.lines }
         val lines = mlLines.map { it.text.trim() }.filter { it.isNotEmpty() }
         val confidence = aggregateConfidence(mlLines)
         val decision: ScanDecision? = synchronized(scanLock) {
-            if (!scanningActive || activeSessionId != session) {
+            if (!scanningActive || activeSessionId != session || qualityEpoch != epoch) {
                 null
             } else {
                 accumulator.onFrame(lines, confidence, LocalDate.now())

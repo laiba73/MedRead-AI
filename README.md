@@ -130,17 +130,23 @@ build dependencies on the developer/CI machine; the installed app has no network
 - Microphone permission denial is non-fatal: the banner notice explains the loss and everything remains
   usable by tap/buttons.
 
-### Runtime Permissions
+### Permissions
 
-| Permission | Type | Purpose |
+The **complete** permission set of the merged manifest and the built APK (verified by CI):
+
+| Permission | Type | Purpose / origin |
 |---|---|---|
 | `android.permission.CAMERA` | Dangerous (runtime) | Read the medicine box with the camera. Requested on first launch with a TalkBack-accessible rationale screen. |
 | `android.permission.RECORD_AUDIO` | Dangerous (runtime) | Hands-free offline voice commands. Requested together with camera; denial falls back to tap/button control. |
 | `android.permission.VIBRATE` | Normal | "Scanning" feedback and the urgent expired warning pattern. |
+| `android.permission.ACCESS_NETWORK_STATE` | Normal (install-time, no prompt) | Contributed transitively by the bundled ML Kit libraries. It only lets library code query connectivity state; with **no `INTERNET` permission** the app cannot open any network connection. Kept so ML Kit's internal code does not fail when it checks connectivity. |
+| `com.medread.ai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | App-signature self-permission | Added automatically by AndroidX Core 1.13 for non-exported runtime broadcast receivers. Only the app itself can hold it. |
 
 `android.permission.INTERNET` is **not** part of the app's permissions. `app/src/main/AndroidManifest.xml`
-declares it with `tools:node="remove"` so the manifest merger strips it from any library manifest; CI
-verifies both the merged manifest and the built APK.
+declares it with `tools:node="remove"` so the manifest merger strips it even if a library manifest
+declares it. CI fails if `INTERNET` appears in any merged manifest or in the built APK, and also fails if
+any permission outside the reviewed set above appears. No permission in the app's manifest grants network
+access, and no networking library or API is used.
 
 ---
 
@@ -208,12 +214,19 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) runs on every push to `main` and on
 pull requests:
 
-1. JDK 17 + Gradle setup, `./gradlew test` (unit tests).
+1. JDK 17 + Gradle setup, `./gradlew test` (unit tests; 78 tests across 6 classes, run for both debug and
+   release unit-test tasks).
 2. `./gradlew assembleDebug`.
-3. Fails if `android.permission.INTERNET` appears in **any merged manifest**.
-4. Fails if `aapt2 dump permissions` on the built APK lists `android.permission.INTERNET`.
-5. Verifies the bundled ML Kit OCR native library and model assets are packaged inside the APK.
+3. Fails if `android.permission.INTERNET` appears in **any merged manifest**, or if any permission outside
+   the reviewed set (CAMERA, RECORD_AUDIO, VIBRATE, ACCESS_NETWORK_STATE, the app's dynamic-receiver
+   self-permission) is present.
+4. Fails if app source contains network API usage, or if `aapt2 dump permissions` on the built APK lists
+   `android.permission.INTERNET` or any permission outside the reviewed set.
+5. Verifies the bundled ML Kit OCR native library (`lib/*/libmlkit_google_ocr_pipeline.so`) and model
+   assets (`assets/mlkit-google-ocr-models/...`) are packaged inside the APK.
 6. Uploads the APK as the `MedRead-AI-debug-apk` workflow artifact (plus unit test reports).
+
+The expected debug APK is about 50 MB because the offline OCR model and native pipeline are bundled inside it.
 
 Download it from **Actions -> Build APK -> latest run -> Artifacts**.
 
@@ -259,8 +272,13 @@ been exercised on physical hardware in this repository's history.
 The workflow asserts all of the following on every push:
 
 - `grep 'android.permission.INTERNET'` finds nothing in every merged manifest under
-  `app/build/intermediates/**/merged*/**/AndroidManifest.xml`.
-- `aapt2 dump permissions app-debug.apk` output does not contain `android.permission.INTERNET`.
+  `app/build/intermediates/**/merged*/**/AndroidManifest.xml`; the permission list is also checked against
+  the reviewed set above.
+- `aapt2 dump permissions app-debug.apk` output does not contain `android.permission.INTERNET` and only
+  lists permissions from the reviewed set (`CAMERA`, `RECORD_AUDIO`, `VIBRATE`, `ACCESS_NETWORK_STATE`,
+  and `com.medread.ai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`). Note that `ACCESS_NETWORK_STATE` is a
+  library-contributed install-time permission and does **not** allow network access on its own; only
+  `INTERNET` does, and it is absent.
 - `app-debug.apk` contains `lib/*/libmlkit_google_ocr_pipeline.so` and
   `assets/mlkit-google-ocr-models/...` so OCR works without any runtime model download.
 - The app's source tree contains no HTTP client / network API usage (`INTERNET` is never requested).
